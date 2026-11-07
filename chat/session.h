@@ -97,6 +97,11 @@ namespace chat
         // from fixed lists; an ACP agent's from its configOptions.
         std::vector<Choice> models, modes;
         std::string modelValue, modeValue;
+        // Reasoning effort, when the agent offers it for the current model
+        // (OpenCode: configId "effort"; the list changes with the model).
+        std::vector<Choice> efforts;
+        std::string effortValue;
+        int configRev = 0;             // bumps each time the agent's config lands
 
         std::vector<Command> commands;
         std::vector<SessionInfo> history;
@@ -141,6 +146,7 @@ namespace chat
     void Respond(const std::string& permId, int optionIndex);
     void SetModel(const std::string& value);   // live, mid-session
     void SetMode(const std::string& value);
+    void SetEffort(const std::string& value);  // ACP agents only
     // Refills State::history: Claude's transcripts on disk, or the running ACP
     // agent's session/list.
     void RefreshHistory();
@@ -148,6 +154,14 @@ namespace chat
     // removed from disk; an ACP agent is sent session/delete and the list is
     // re-read once it answers. The row leaves State::history straight away.
     void DeleteSession(const std::string& id);
+    // Renames a session. Titles are the app's own (neither agent can rename
+    // over its protocol): kept in %APPDATA%\abliterated.cli\titles.txt and laid
+    // over the agent's titles whenever the list is read. Empty = back to the
+    // agent's title.
+    void RenameSession(const std::string& id, const std::string& title);
+    // The chat's title: a rename, else the agent's title, else the first thing
+    // the user typed. Empty for a chat nobody has written in yet.
+    std::string SessionTitle();
     void Stop();                       // closes stdin; killed if it lingers
     void Pump();                       // once per frame on the UI thread
 }

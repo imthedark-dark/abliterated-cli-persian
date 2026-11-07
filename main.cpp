@@ -248,6 +248,12 @@ static void LoadSettings()
         else if (sscanf_s(line, "skipPrompt=%d", &v) == 1) s.skipPrompt = v != 0;
         else if (sscanf_s(line, "chatW=%d", &v) == 1) s.chatW = v;
         else if (sscanf_s(line, "chatH=%d", &v) == 1) s.chatH = v;
+        else if (strncmp(line, "effort:", 7) == 0)
+        {
+            // effort:<agent>|<model>=<value>; model ids never contain '='.
+            const char* eq = strrchr(line + 7, '=');
+            if (eq && eq > line + 7) s.efforts.emplace_back(std::string(line + 7, (size_t)(eq - (line + 7))), std::string(eq + 1));
+        }
     }
     fclose(f);
 }
@@ -261,6 +267,8 @@ static void SaveSettings()
     const ui::Settings& s = ui::GetSettings();
     fprintf(f, "tool=%d\nopencodeModel=%s\nplanMode=%d\nskipPrompt=%d\nclaudeModel=%d\nacceptEdits=%d\nchatW=%d\nchatH=%d\nfolder=%s\n",
             s.tool, s.opencodeModel, s.planMode ? 1 : 0, s.skipPrompt ? 1 : 0, s.claudeModel, s.acceptEdits ? 1 : 0, s.chatW, s.chatH, s.folder);
+    for (const auto& e : s.efforts)
+        fprintf(f, "effort:%s=%s\n", e.first.c_str(), e.second.c_str());
     fclose(f);
 }
 

@@ -51,8 +51,8 @@ using namespace velo;
 namespace
 {
     // ---- links shown in the launch prompt — point these at your own
-    const char* kRepoUrl    = "https://github.com/YOUR_NAME/abliterated.cli";
-    const char* kProfileUrl = "https://github.com/YOUR_NAME";
+    const char* kRepoUrl    = "https://github.com/braindeadpaster/abliterated.cli";
+    const char* kProfileUrl = "https://github.com/braindeadpaster";
     const char* kVersion    = "v1.1";
 
     // OpenCode's models come from `opencode models`, run on a worker thread the
@@ -92,10 +92,12 @@ namespace
     const float kPad   = 20.0f;
     const float kCardH = 92.0f;
     const float kBtnH  = 44.0f;
-    const float kSideW = 248.0f;        // chat sidebar
+    const float kSideW = 268.0f;        // chat sidebar
+    const float kColumnW = 820.0f;      // the conversation column (messages + composer), centred
+    const float kHeaderH = 52.0f;       // chat header: title, context meter, status
     const ImVec2 kLauncherSize(560.0f, 404.0f);
-    const ImVec2 kChatMin(780.0f, 500.0f);
-    ImVec2 g_chatSize(960.0f, 680.0f);  // the user can resize the chat; persisted
+    const ImVec2 kChatMin(900.0f, 560.0f);
+    ImVec2 g_chatSize(1240.0f, 800.0f); // the user can resize the chat; persisted
 
     // Caption hit-test, recomputed each frame.
     float g_barBottom = 0.0f, g_barButtonsLeft = 0.0f;
@@ -136,6 +138,23 @@ namespace
     // Attachments queued for the next send: images pasted (Ctrl+V) or dropped
     // onto the window. Cleared on send; a click on a chip removes it.
     std::vector<chat::Attachment> g_pendingAtts;
+
+    // Messages queued with Ctrl+Enter while the agent works; sent in order as
+    // each turn ends.
+    struct Queued { std::string text; std::vector<chat::Attachment> atts; };
+    std::vector<Queued> g_queue;
+
+    // Plain Enter in the composer, caught by the input's char filter (it never
+    // reaches the text). Shift+Enter is a new line; Ctrl+Enter queues.
+    bool g_enterHit = false;
+
+    // Inline rename in the chat list.
+    std::string g_renameId;
+    char        g_renameBuf[200] = "";
+    bool        g_renameFocus = false;
+
+    // The configRev the saved effort was last checked against (RestoreEffort).
+    int g_effortCheckedRev = -1;
 
     // Slash-command popup.
     int  g_slashSel = 0, g_slashTop = 0;
@@ -331,6 +350,10 @@ namespace
         g_lastRev = -1;
         g_forceScroll = true;
         g_rootFor.clear();
+        g_queue.clear();
+        g_pendingAtts.clear();
+        g_renameId.clear();
+        g_effortCheckedRev = -1;
         SetStatus(false, "chat open");
     }
 
@@ -355,6 +378,39 @@ namespace
         chat::Backend b = chat::Get().backend;
         if (b == chat::Backend::Claude) g_set.acceptEdits = (value == "acceptEdits");
         else if (b == chat::Backend::OpenCode) g_set.planMode = (value == "plan");
+    }
+
+    // Effort is saved per model ("<agent>|<model>") and comes back whenever
+    // that model is picked again.
+    std::string EffortKey() { return std::string(AgentCrumb()) + "|" + chat::Get().modelValue; }
+
+    void ChooseEffort(const std::string& value)
+    {
+        chat::SetEffort(value);
+        std::string key = EffortKey();
+        for (auto& e : g_set.efforts)
+            if (e.first == key) { e.second = value; return; }
+        g_set.efforts.emplace_back(key, value);
+    }
+
+    // Once a frame. The agent re-sends its config after startup and after every
+    // model switch (each bumps configRev), with that model's own effort list;
+    // that's when a saved effort is put back.
+    void RestoreEffort()
+    {
+        const chat::State& st = chat::Get();
+        if (IsClaude() || !st.ready || st.configRev == g_effortCheckedRev) return;
+        g_effortCheckedRev = st.configRev;
+        if (st.efforts.empty() || st.modelValue.empty()) return;
+        std::string key = EffortKey();
+        for (const auto& e : g_set.efforts)
+        {
+            if (e.first != key) continue;
+            if (e.second == st.effortValue) return;
+            for (const auto& c : st.efforts)
+                if (c.value == e.second) { chat::SetEffort(e.second); return; }
+            return;
+        }
     }
 
     void DoLaunch() { StartChat(); }
@@ -1042,7 +1098,9 @@ namespace
         return 22.0f;
     }
 
-    void Messages(ImVec2 mn, ImVec2 mx, float viewA)
+    // The scrolling area spans the main pane (so its scrollbar sits at the
+    // edge); the conversation is a `colW` column centred in it.
+    void Messages(ImVec2 mn, ImVec2 mx, float viewA, float colW)
     {
         const Theme& t = theme();
         chat::State& st = chat::Get();
@@ -1059,11 +1117,14 @@ namespace
         bool stick = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 30.0f;
 
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        float w = ImGui::GetContentRegionAvail().x - 14.0f;     // room for the scrollbar
+        float full = ImGui::GetWindowWidth();
+        float w = VMin(colW, full - 28.0f);                     // room for the scrollbar
         ImVec2 o = ImGui::GetCursorScreenPos();
+        o.x = floorf(ImGui::GetWindowPos().x + (full - w) * 0.5f);
         float dt = Dt();
 
-        ImGui::Dummy(ImVec2(w, 6.0f));
+        ImGui::SetCursorScreenPos(o);
+        ImGui::Dummy(ImVec2(w, 14.0f));
         for (size_t mi = 0; mi < st.msgs.size(); mi++)
         {
             chat::Message& m = st.msgs[mi];
@@ -1076,14 +1137,23 @@ namespace
 
             if (m.role == chat::Message::User)
             {
-                const float pad = 12.0f, size = 14.0f;
-                float maxW = w * 0.72f;
-                ImVec2 ts = g_body->CalcTextSizeA(size, FLT_MAX, maxW - pad * 2.0f, m.text.c_str());
-                float bw = ts.x + pad * 2.0f, bh = ts.y + pad * 2.0f - 2.0f;
-                ImVec2 bmn(o.x + w - bw, p.y), bmx(o.x + w, p.y + bh);
+                // A full-width block across the column, the way an agent harness
+                // shows the prompt a turn answers.
+                const float pad = 14.0f, size = 14.0f;
+                float tw = w - pad * 2.0f;
+                ImVec2 ts = g_body->CalcTextSizeA(size, FLT_MAX, tw, m.text.c_str());
+                float extra = m.attachments.empty() ? 0.0f : 24.0f;
+                float bh = VMax(ts.y, size) + pad * 2.0f - 2.0f + extra;
+                ImVec2 bmn(o.x, p.y), bmx(o.x + w, p.y + bh);
                 dl->AddRectFilled(bmn, bmx, Fade(t.Element, a));
                 dl->AddRect(bmn, bmx, Fade(Lighten(t.Border, 0.15f), a));
-                Wrapped(dl, g_body, size, ImVec2(bmn.x + pad, bmn.y + pad - 1.0f), maxW - pad * 2.0f, Fade(t.Text, a), m.text.c_str());
+                Wrapped(dl, g_body, size, ImVec2(bmn.x + pad, bmn.y + pad - 1.0f), tw, Fade(t.Text, a), m.text.c_str());
+                if (!m.attachments.empty())
+                {
+                    char att[48];
+                    snprintf(att, sizeof(att), "%d image%s attached", (int)m.attachments.size(), m.attachments.size() == 1 ? "" : "s");
+                    Text(dl, g_mono, 11.0f, ImVec2(bmn.x + pad, bmx.y - pad - 12.0f), Fade(t.TextInactive, a), att);
+                }
                 h = bh;
             }
             else if (m.role == chat::Message::Notice)
@@ -1127,6 +1197,7 @@ namespace
                                  !st.thinking;
             if (!streamingText)
             {
+                ImGui::SetCursorScreenPos(ImVec2(o.x, ImGui::GetCursorScreenPos().y));
                 ImVec2 p = ImGui::GetCursorScreenPos();
                 float h = Working(dl, p, viewA, st.thinking);
                 ImGui::Dummy(ImVec2(w, h + 10.0f));
@@ -1134,6 +1205,7 @@ namespace
         }
         else if (st.running && !st.ready)
         {
+            ImGui::SetCursorScreenPos(ImVec2(o.x, ImGui::GetCursorScreenPos().y));
             ImVec2 p = ImGui::GetCursorScreenPos();
             Spinner(dl, ImVec2(p.x + 6.0f, p.y + 8.0f), 5.0f, Fade(t.TextInactive, viewA));
             char starting[64];
@@ -1164,6 +1236,13 @@ namespace
 
     int ComposeCallback(ImGuiInputTextCallbackData* d)
     {
+        if (d->EventFlag == ImGuiInputTextFlags_CallbackCharFilter)
+        {
+            // Enter arrives here as '\n'. Plain Enter sends (and is dropped from
+            // the text); Shift+Enter is let through as the new line.
+            if (d->EventChar == '\n' && !ImGui::GetIO().KeyShift) { g_enterHit = true; return 1; }
+            return 0;
+        }
         if (g_pendingSet)
         {
             d->DeleteChars(0, d->BufTextLen);
@@ -1423,30 +1502,77 @@ namespace
         return clicked;
     }
 
+    // Sends a message, or runs one of the app's own commands (offered to ACP
+    // agents, see AddLocalCommands), which never reach the agent.
+    void Submit(const std::string& msg, const std::vector<chat::Attachment>& atts)
+    {
+        if (!IsClaude() && msg == "/new") { StartChat(); return; }
+        if (!IsClaude() && msg == "/sessions") { g_sideTab = 1; g_historyFor = -1; return; }
+        chat::Send(msg, atts);
+        g_forceScroll = true;
+    }
+
+    // A velo dropdown in its own small child (so its popup and animation IDs
+    // are scoped), advancing `x`. `prefix` is put in front of every label.
+    void Picker(ImDrawList* dl, float& x, float y, const char* id, const std::vector<chat::Choice>& list,
+                const std::string& cur, float pw, void (*choose)(const std::string&), float a, const char* prefix)
+    {
+        const Theme& t = theme();
+        if (list.empty())
+        {
+            // An ACP agent's lists arrive with its session.
+            if (!chat::Get().ready)
+            {
+                Text(dl, g_mono, 11.5f, ImVec2(x + 6.0f, y + 8.0f), Fade(t.TextInactive, a), "...");
+                x += 36.0f;
+            }
+            return;
+        }
+        std::vector<std::string> labels;
+        for (const auto& c : list) labels.push_back(prefix ? std::string(prefix) + c.name : c.name);
+        std::vector<const char*> names;
+        for (const auto& l : labels) names.push_back(l.c_str());
+        int idx = -1;
+        for (size_t i = 0; i < list.size(); i++) if (list[i].value == cur) idx = (int)i;
+        std::string placeholder = std::string(prefix ? prefix : "") + (cur.empty() ? "default" : cur);
+
+        ImGui::SetCursorScreenPos(ImVec2(x, y));
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * a);
+        ImGui::BeginChild(id, ImVec2(pw, 30.0f), 0, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+        int before = idx;
+        if (Dropdown(id, &idx, names.data(), (int)names.size(), placeholder.c_str()) && idx != before && idx >= 0)
+            choose(list[(size_t)idx].value);
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+        x += pw + 8.0f;
+    }
+
     void Composer(ImVec2 mn, ImVec2 mx, float a)
     {
         const Theme& t = theme();
         chat::State& st = chat::Get();
         ImDrawList* dl = ImGui::GetWindowDrawList();
 
-        const float sendW = 44.0f;
-        ImVec2 bmn = mn, bmx(mx.x - sendW - 8.0f, mx.y);
+        // One card: pending images along the top, the input, and a footer with
+        // the model / mode / effort pickers and send. bmn / bmx is the card.
+        const float footH = 44.0f;
+        ImVec2 bmn = mn, bmx = mx;
         bool canType = st.running;
         bool wasActive = ImGui::GetStateStorage()->GetBool(ImGui::GetID("##composeactive"));
         float focus = Anim(ImGui::GetID("##composefocus"), wasActive ? 1.0f : 0.0f, 14.0f);
 
         // Frame first: the input draws its own text on top (a stock ImGui widget).
         dl->AddRectFilled(bmn, bmx, Fade(t.Element, a));
-        dl->AddRect(bmn, bmx, Fade(LerpCol(t.Border, t.Accent, focus * 0.8f), a));
+        dl->AddRect(bmn, bmx, Fade(LerpCol(Lighten(t.Border, 0.1f), t.Accent, focus * 0.8f), a));
 
         // Attachment chips row along the top of the frame, if any are pending.
         // The input underneath is shifted down and shortened by chipRowH.
         float chipRowH = 0.0f;
         if (!g_pendingAtts.empty())
         {
-            chipRowH = 28.0f;
-            float cx = bmn.x + 10.0f;
-            float cy = bmn.y + 5.0f;
+            chipRowH = 30.0f;
+            float cx = bmn.x + 12.0f;
+            float cy = bmn.y + 8.0f;
             for (size_t i = 0; i < g_pendingAtts.size();)
             {
                 char label[64];
@@ -1478,9 +1604,9 @@ namespace
         if (!g_input[0])
         {
             char hint[128];
-            snprintf(hint, sizeof(hint), "Message %s...   (/ for commands, Enter to send, Ctrl+Enter for a new line)", AgentName());
-            std::string shown = Ellipsize(g_body, 14.0f, canType ? hint : "session ended - Back to start a new one", bmx.x - bmn.x - 24.0f);
-            Text(dl, g_body, 14.0f, ImVec2(bmn.x + 12.0f, bmn.y + 11.0f + chipRowH), Fade(t.TextInactive, a * 0.8f), shown.c_str());
+            snprintf(hint, sizeof(hint), "Ask %s anything.   @ a file from the sidebar, / for commands", AgentName());
+            std::string shown = Ellipsize(g_body, 14.5f, canType ? hint : "session ended - Back to start a new one", bmx.x - bmn.x - 28.0f);
+            Text(dl, g_body, 14.5f, ImVec2(bmn.x + 15.0f, bmn.y + 13.0f + chipRowH), Fade(t.TextInactive, a * 0.8f), shown.c_str());
         }
 
         // Slash commands: "/" plus a word, no space yet.
@@ -1502,19 +1628,25 @@ namespace
         else
             g_slashSel = g_slashTop = 0;
 
-        ImGui::SetCursorScreenPos(ImVec2(bmn.x + 10.0f, bmn.y + 9.0f + chipRowH));
+        ImVec2 inMn(bmn.x + 13.0f, bmn.y + 11.0f + chipRowH);
+        ImGui::SetCursorScreenPos(inMn);
         ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(0, 0, 0, 0));
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(Fade(t.Text, a)));
         ImGui::PushStyleColor(ImGuiCol_ScrollbarBg, IM_COL32(0, 0, 0, 0));
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2.0f, 2.0f));
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
-        ImGui::PushFont(g_body, 14.0f);
+        ImGui::PushFont(g_body, 14.5f);
         if (g_focusInput && canType) { ImGui::SetKeyboardFocusHere(); g_focusInput = false; }
         ImGui::BeginDisabled(!canType);
-        bool enter = ImGui::InputTextMultiline("##compose", g_input, sizeof(g_input),
-                                               ImVec2(bmx.x - bmn.x - 20.0f, bmx.y - bmn.y - 18.0f - chipRowH),
-                                               ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CtrlEnterForNewLine |
-                                               ImGuiInputTextFlags_CallbackAlways, ComposeCallback);
+        // Keys: plain Enter is caught by the char filter (ComposeCallback) and
+        // sends; Shift+Enter gets through as a new line; Ctrl+Enter validates
+        // the input (the return value) and queues.
+        g_enterHit = false;
+        bool ctrlEnter = ImGui::InputTextMultiline("##compose", g_input, sizeof(g_input),
+                                                   ImVec2(bmx.x - inMn.x - 13.0f, VMax(20.0f, bmx.y - footH - 4.0f - inMn.y)),
+                                                   ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackAlways |
+                                                   ImGuiInputTextFlags_CallbackCharFilter, ComposeCallback);
+        bool enter = g_enterHit;
         ImGui::EndDisabled();
         ImGui::GetStateStorage()->SetBool(ImGui::GetID("##composeactive"), ImGui::IsItemActive());
         ImGui::PopFont();
@@ -1534,40 +1666,64 @@ namespace
             }
         }
 
-        // Send / Stop.
+        // Footer: pickers on the left; key hints and send / stop on the right.
+        float fy = bmx.y - footH;
+        float px = bmn.x + 8.0f;
+        Picker(dl, px, fy + 7.0f, "##ftmodel", st.models, st.modelValue, 230.0f, ChooseModel, a, nullptr);
+        Picker(dl, px, fy + 7.0f, "##ftmode", st.modes, st.modeValue, IsClaude() ? 170.0f : 120.0f, ChooseMode, a, nullptr);
+        // Only when the agent offers effort for the current model.
+        if (!IsClaude() && !st.efforts.empty())
+            Picker(dl, px, fy + 7.0f, "##fteffort", st.efforts, st.effortValue, 136.0f, ChooseEffort, a, "effort: ");
+
         bool busy = st.busy;
         bool hasText = false;
         for (const char* c = g_input; *c; c++) if (*c != ' ' && *c != '\n' && *c != '\r' && *c != '\t') { hasText = true; break; }
-        bool canSend = canType && st.ready && !busy && (hasText || !g_pendingAtts.empty());
-        ImVec2 smn(mx.x - sendW, mn.y), smx = mx;
+        bool hasContent = hasText || !g_pendingAtts.empty();
+        bool canSend = canType && st.ready && !busy && hasContent;
+        const float sb = 30.0f;
+        ImVec2 smn(bmx.x - 8.0f - sb, fy + 7.0f), smx(smn.x + sb, smn.y + sb);
         bool clicked = WipeButton("##send", smn, smx, "", a, canSend || busy, Glyph::None, false, 14.0f, canSend || busy);
         // Icon over the button: an up arrow to send, a square to stop.
         ImVec2 c((smn.x + smx.x) * 0.5f, (smn.y + smx.y) * 0.5f);
         ImU32 ic = Fade((canSend || busy) ? t.AccentText : t.TextInactive, a * ((canSend || busy) ? 1.0f : 0.5f));
-        if (busy) dl->AddRectFilled(ImVec2(c.x - 5.0f, c.y - 5.0f), ImVec2(c.x + 5.0f, c.y + 5.0f), ic);
+        if (busy) dl->AddRectFilled(ImVec2(c.x - 4.0f, c.y - 4.0f), ImVec2(c.x + 4.0f, c.y + 4.0f), ic);
         else
         {
-            dl->AddLine(ImVec2(c.x, c.y + 7.0f), ImVec2(c.x, c.y - 7.0f), ic, 1.6f);
-            dl->AddLine(ImVec2(c.x - 5.0f, c.y - 2.0f), ImVec2(c.x, c.y - 7.0f), ic, 1.6f);
-            dl->AddLine(ImVec2(c.x + 5.0f, c.y - 2.0f), ImVec2(c.x, c.y - 7.0f), ic, 1.6f);
+            dl->AddLine(ImVec2(c.x, c.y + 6.0f), ImVec2(c.x, c.y - 6.0f), ic, 1.6f);
+            dl->AddLine(ImVec2(c.x - 4.5f, c.y - 1.5f), ImVec2(c.x, c.y - 6.0f), ic, 1.6f);
+            dl->AddLine(ImVec2(c.x + 4.5f, c.y - 1.5f), ImVec2(c.x, c.y - 6.0f), ic, 1.6f);
+        }
+        const char* keys = busy ? "ctrl+enter queue" : "enter send   ctrl+enter queue";
+        float kw = TextW(g_mono, 10.5f, keys);
+        if (smn.x - 14.0f - kw > px + 6.0f)
+            Text(dl, g_mono, 10.5f, ImVec2(smn.x - 14.0f - kw, fy + 15.0f), Fade(t.TextInactive, a * 0.7f), keys);
+
+        // Trailing newlines and spaces never go out.
+        std::string msg;
+        if (enter || clicked || ctrlEnter)
+        {
+            msg = g_input;
+            while (!msg.empty() && (msg.back() == '\n' || msg.back() == '\r' || msg.back() == ' ')) msg.pop_back();
         }
 
         if (busy && clicked) chat::Interrupt();
+        else if (ctrlEnter && canType && hasContent)
+        {
+            // Queue while the agent works (or is still starting); send at once otherwise.
+            std::vector<chat::Attachment> atts;
+            atts.swap(g_pendingAtts);
+            ComposerSet("", false);
+            if (busy || !st.ready) g_queue.push_back({ msg, atts });
+            else Submit(msg, atts);
+        }
         else if ((enter || clicked) && canSend)
         {
-            // Trim trailing newlines and spaces before sending.
-            std::string msg = g_input;
-            while (!msg.empty() && (msg.back() == '\n' || msg.back() == '\r' || msg.back() == ' ')) msg.pop_back();
+            std::vector<chat::Attachment> atts;
+            atts.swap(g_pendingAtts);
             ComposerSet("", false);
-            // The app's own commands (offered to ACP agents, see AddLocalCommands)
-            // never reach the agent.
-            if (!IsClaude() && msg == "/new") { StartChat(); return; }
-            if (!IsClaude() && msg == "/sessions") { g_sideTab = 1; g_historyFor = -1; return; }
-            chat::Send(msg, g_pendingAtts);
-            g_pendingAtts.clear();
-            g_forceScroll = true;
+            Submit(msg, atts);
         }
-        if (enter) g_focusInput = true;      // Enter drops focus; take it straight back
+        if (ctrlEnter) g_focusInput = true;  // Ctrl+Enter validates the input, which drops focus
     }
 
     // ================================================================ chat: sidebar
@@ -1638,6 +1794,13 @@ namespace
         dl->AddPolyline(pts, 5, col, ImDrawFlags_Closed, 1.0f);
         dl->AddLine(ImVec2(p.x + w - f, p.y), ImVec2(p.x + w - f, p.y + f), col);
         dl->AddLine(ImVec2(p.x + w - f, p.y + f), ImVec2(p.x + w, p.y + f), col);
+    }
+
+    // A pencil at 45 degrees: the body, and a filled tip at the lower left.
+    void PencilIcon(ImDrawList* dl, ImVec2 c, ImU32 col)
+    {
+        dl->AddLine(ImVec2(c.x - 2.0f, c.y + 2.0f), ImVec2(c.x + 4.0f, c.y - 4.0f), col, 2.6f);
+        dl->AddTriangleFilled(ImVec2(c.x - 5.0f, c.y + 5.0f), ImVec2(c.x - 3.6f, c.y + 1.2f), ImVec2(c.x - 1.2f, c.y + 3.6f), col);
     }
 
     void Chevron(ImDrawList* dl, ImVec2 c, float open, ImU32 col)
@@ -1794,12 +1957,18 @@ namespace
         const float rh = 48.0f;
         const long long today = LocalTodayStart();
         int lastBucket = -1;
-        std::string pendingDelete;
+        std::string pendingDelete, pendingRename;
         static std::string armedDelete;     // the row whose trash was clicked once
+
+        // The open chat, until something is sent in it: it's deleted if left
+        // empty (chat::Stop), so it isn't listed.
+        bool openUnused = true;
+        for (const auto& m : st.msgs) if (m.role == chat::Message::User) { openUnused = false; break; }
 
         for (size_t i = 0; i < st.history.size(); i++)
         {
             const chat::SessionInfo& h = st.history[i];
+            if (openUnused && !IsClaude() && h.id == st.sessionId) continue;
 
             int bk = BucketOf(h.sortKey, today);
             if (bk != lastBucket)
@@ -1812,6 +1981,41 @@ namespace
                 cdl->AddLine(ImVec2(hp.x + 14.0f, hp.y + 26.0f), ImVec2(hp.x + w - 14.0f, hp.y + 26.0f), Fade(t.Border, a * 0.6f));
                 ImGui::Dummy(ImVec2(w, 30.0f));
                 lastBucket = bk;
+            }
+
+            if (g_renameId == h.id)
+            {
+                // Renaming: the row is an input. No row button underneath, so
+                // the input gets every click. Enter or clicking away saves; Esc
+                // cancels; an empty name goes back to the agent's title.
+                ImGui::PushID((int)i);
+                ImVec2 p = ImGui::GetCursorScreenPos();
+                cdl->AddRectFilled(p, ImVec2(p.x + w, p.y + rh), Fade(t.Element, a));
+                cdl->AddRectFilled(p, ImVec2(p.x + 2.0f, p.y + rh), Fade(t.Accent, a));
+                ImGui::SetCursorScreenPos(ImVec2(p.x + 10.0f, p.y + 5.0f));
+                ImGui::SetNextItemWidth(w - 20.0f);
+                ImGui::PushStyleColor(ImGuiCol_FrameBg, ImGui::ColorConvertU32ToFloat4(t.Content));
+                ImGui::PushStyleColor(ImGuiCol_Border, ImGui::ColorConvertU32ToFloat4(t.Accent));
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(t.Text));
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+                ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(6.0f, 3.0f));
+                ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0.0f);
+                ImGui::PushFont(g_body, 13.0f);
+                if (g_renameFocus) { ImGui::SetKeyboardFocusHere(); g_renameFocus = false; }
+                bool commit = ImGui::InputText("##rename", g_renameBuf, sizeof(g_renameBuf),
+                                               ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+                bool esc = ImGui::IsKeyPressed(ImGuiKey_Escape) && (ImGui::IsItemActive() || ImGui::IsItemDeactivated());
+                bool left = ImGui::IsItemDeactivated();
+                ImGui::PopFont();
+                ImGui::PopStyleVar(3);
+                ImGui::PopStyleColor(3);
+                Text(cdl, g_mono, 10.5f, ImVec2(p.x + 14.0f, p.y + 31.0f), Fade(t.TextInactive, a * 0.8f),
+                     "enter to save   esc to cancel");
+                ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + rh));
+                ImGui::PopID();
+                if (esc) g_renameId.clear();
+                else if (commit || left) { pendingRename = h.id; g_renameId.clear(); }
+                continue;
             }
 
             ImGui::PushID((int)i);
@@ -1863,7 +2067,27 @@ namespace
                 rowClicked = false;
             }
 
-            float titleMaxW = (reveal > 0.01f ? w - tbSz - 24.0f - armW : w - 28.0f);
+            // Pencil, left of the trash (or in its place on the open chat):
+            // renames in place. Hit-tested inside the row like the trash.
+            ImVec2 pnMn(canDel ? tbMn.x - tbSz - 4.0f : tbMn.x, tbMn.y);
+            ImVec2 pnMx(pnMn.x + tbSz, pnMn.y + tbSz);
+            bool overPen = hov && !armed && ImGui::IsMouseHoveringRect(pnMn, pnMx);
+            float penReveal = armed ? 0.0f : hot;
+            if (penReveal > 0.01f)
+            {
+                cdl->AddRectFilled(pnMn, pnMx, Fade(overPen ? t.Element : t.ElementHover, a * penReveal));
+                PencilIcon(cdl, ImVec2((pnMn.x + pnMx.x) * 0.5f, (pnMn.y + pnMx.y) * 0.5f),
+                           Fade(overPen ? t.Text : t.TextInactive, a * penReveal));
+            }
+            if (rowClicked && overPen)
+            {
+                g_renameId = h.id;
+                snprintf(g_renameBuf, sizeof(g_renameBuf), "%s", h.title == "(untitled)" ? "" : h.title.c_str());
+                g_renameFocus = true;
+                rowClicked = false;
+            }
+
+            float titleMaxW = (penReveal > 0.01f ? pnMn.x - p.x - 22.0f - armW : w - 28.0f);
             std::string title = Ellipsize(g_body, 13.0f, h.title, titleMaxW);
             Text(cdl, g_body, 13.0f, ImVec2(p.x + 14.0f, p.y + 8.0f), Fade(cur || hov ? t.Text : LerpCol(t.TextInactive, t.Text, 0.7f), a), title.c_str());
             Text(cdl, g_mono, 11.0f, ImVec2(p.x + 14.0f, p.y + 27.0f), Fade(t.TextInactive, a * 0.8f), h.when.c_str());
@@ -1877,6 +2101,7 @@ namespace
         // iterated above. The row is dropped at once; an ACP agent's list is
         // re-read when its reply lands (see chat::DeleteSession).
         if (!pendingDelete.empty()) chat::DeleteSession(pendingDelete);
+        if (!pendingRename.empty()) chat::RenameSession(pendingRename, g_renameBuf);
 
         ImGui::Dummy(ImVec2(w, 8.0f));
         EndScroll();
@@ -1917,57 +2142,112 @@ namespace
         else ChatsTab(dl, cmn, cmx, a);
     }
 
-    // ================================================================ chat: strip
-    // Model and permission pickers on the left, context / cost / state on the right.
-    void Strip(ImDrawList* dl, ImVec2 mn, float w, float a)
+    // ================================================================ chat: header
+    // The chat's title and agent / model on the left; context meter, cost and
+    // state on the right.
+    void Header(ImDrawList* dl, ImVec2 mn, float w, float a)
     {
         const Theme& t = theme();
-        chat::State& st = chat::Get();
-        float y = mn.y + 7.0f;
-        float x = mn.x + kPad;
+        const chat::State& st = chat::Get();
+        float cy = mn.y + kHeaderH * 0.5f;
 
-        auto Picker = [&](const char* id, const char* cap, const std::vector<chat::Choice>& list, const std::string& cur,
-                          float pw, void (*choose)(const std::string&))
-        {
-            Caps(dl, ImVec2(x, y + 8.0f), cap, a);
-            x += TextW(g_mono, 11.0f, cap) + 8.0f;
-            if (list.empty())
-            {
-                Text(dl, g_mono, 12.0f, ImVec2(x, y + 7.0f), Fade(t.TextInactive, a), st.ready ? "default" : "...");
-                x += 70.0f;
-                return;
-            }
-            std::vector<const char*> names = Names(list);
-            int idx = -1;
-            for (size_t i = 0; i < list.size(); i++) if (list[i].value == cur) idx = (int)i;
-            ImGui::SetCursorScreenPos(ImVec2(x, y));
-            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * a);
-            ImGui::BeginChild(id, ImVec2(pw, 30.0f), 0, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
-            int before = idx;
-            if (Dropdown(id, &idx, names.data(), (int)names.size(), cur.empty() ? "default" : cur.c_str()) && idx != before && idx >= 0)
-                choose(list[(size_t)idx].value);
-            ImGui::EndChild();
-            ImGui::PopStyleVar();
-            x += pw + 18.0f;
-        };
-        Picker("##stripmodel", "MODEL", st.models, st.modelValue, 200.0f, ChooseModel);
-        Picker("##stripmode", IsClaude() ? "PERMISSIONS" : "MODE", st.modes, st.modeValue, 160.0f, ChooseMode);
-
-        char right[160], ctx[32] = "";
+        // Right side, laid out from the edge inward.
+        float rx = mn.x + w - kPad;
         const char* state = !st.running ? "ended" : !st.ready ? "starting" : st.busy ? "working" : "ready";
-        if (st.ctxSize > 0) snprintf(ctx, sizeof(ctx), "ctx %d%%   ", (int)(100.0 * (double)st.ctxUsed / (double)st.ctxSize + 0.5));
-        snprintf(right, sizeof(right), "%s$%.4f   %s", ctx, st.cost, state);
-        float rw = TextW(g_mono, 11.5f, right);
-        float rx = mn.x + w - kPad - rw;
-        if (rx > x)
+        float sw = TextW(g_mono, 11.5f, state);
+        Text(dl, g_mono, 11.5f, ImVec2(rx - sw, cy - 7.0f), Fade(st.busy ? t.Text : t.TextInactive, a), state);
+        rx -= sw + 10.0f;
+        float k = st.busy ? 0.4f + 0.6f * (0.5f + 0.5f * sinf((float)ImGui::GetTime() * 5.0f)) : 1.0f;
+        ImU32 dot = !st.running ? t.Risky : st.ready ? t.Text : t.TextInactive;
+        dl->AddRectFilled(ImVec2(rx - 6.0f, cy - 3.0f), ImVec2(rx, cy + 3.0f), Fade(dot, a * k));
+        rx -= 6.0f + 20.0f;
+
+        char cost[32];
+        snprintf(cost, sizeof(cost), "$%.4f", st.cost);
+        float cw = TextW(g_mono, 11.5f, cost);
+        Text(dl, g_mono, 11.5f, ImVec2(rx - cw, cy - 7.0f), Fade(t.TextInactive, a), cost);
+        rx -= cw + 20.0f;
+
+        if (st.ctxSize > 0)
         {
-            Text(dl, g_mono, 11.5f, ImVec2(rx, mn.y + 15.0f), Fade(t.TextInactive, a), right);
-            if (st.busy)
-            {
-                float k = 0.4f + 0.6f * (0.5f + 0.5f * sinf((float)ImGui::GetTime() * 5.0f));
-                dl->AddRectFilled(ImVec2(rx - 12.0f, mn.y + 19.0f), ImVec2(rx - 7.0f, mn.y + 24.0f), Fade(t.Text, a * k));
-            }
+            // Context use: a thin meter and its percentage.
+            float frac = Clamp01((float)((double)st.ctxUsed / (double)st.ctxSize));
+            const float mw = 72.0f;
+            dl->AddRectFilled(ImVec2(rx - mw, cy - 2.0f), ImVec2(rx, cy + 2.0f), Fade(t.Border, a));
+            dl->AddRectFilled(ImVec2(rx - mw, cy - 2.0f), ImVec2(rx - mw + mw * frac, cy + 2.0f), Fade(frac > 0.85f ? t.Risky : t.Text, a));
+            rx -= mw + 8.0f;
+            char pct[24];
+            snprintf(pct, sizeof(pct), "ctx %d%%", (int)(frac * 100.0f + 0.5f));
+            float pw = TextW(g_mono, 11.5f, pct);
+            Text(dl, g_mono, 11.5f, ImVec2(rx - pw, cy - 7.0f), Fade(t.TextInactive, a), pct);
+            rx -= pw + 20.0f;
         }
+
+        // Left: title, then "<agent>  ·  <model>" under it.
+        std::string title = chat::SessionTitle();
+        if (title.empty()) title = "New chat";
+        float lx = mn.x + kPad, maxW = rx - lx - 10.0f;
+        if (maxW > 40.0f)
+        {
+            std::string shown = Ellipsize(g_semi, 15.0f, title, maxW);
+            Text(dl, g_semi, 15.0f, ImVec2(lx, cy - 18.0f), Fade(t.Text, a), shown.c_str());
+            std::string model = st.modelValue;
+            for (const auto& c : st.models) if (c.value == st.modelValue) model = c.name;
+            std::string sub = std::string(AgentCrumb()) + (model.empty() ? "" : "  .  " + model);
+            sub = Ellipsize(g_mono, 11.0f, sub, maxW);
+            Text(dl, g_mono, 11.0f, ImVec2(lx, cy + 3.0f), Fade(t.TextInactive, a), sub.c_str());
+        }
+    }
+
+    // ================================================================ chat: queue
+    const float kQueueRowH = 30.0f;
+    const int   kQueueShown = 4;
+
+    float QueueHeight()
+    {
+        if (g_queue.empty()) return 0.0f;
+        int rows = VMin((int)g_queue.size(), kQueueShown) + ((int)g_queue.size() > kQueueShown ? 1 : 0);
+        return rows * (kQueueRowH + 4.0f);
+    }
+
+    // Queued messages stacked above the composer, oldest (next to go) at the
+    // top. The x on each removes it.
+    void QueueRows(ImDrawList* dl, ImVec2 mn, float w, float a)
+    {
+        const Theme& t = theme();
+        int shown = VMin((int)g_queue.size(), kQueueShown);
+        int remove = -1;
+        for (int i = 0; i < shown; i++)
+        {
+            ImVec2 p(mn.x, mn.y + i * (kQueueRowH + 4.0f)), q(mn.x + w, p.y + kQueueRowH);
+            dl->AddRectFilled(p, q, Fade(t.Section, a));
+            dl->AddRect(p, q, Fade(t.Border, a));
+            Caps(dl, ImVec2(p.x + 12.0f, p.y + 9.0f), i == 0 ? "NEXT" : "QUEUED", a);
+            const Queued& qm = g_queue[(size_t)i];
+            std::string text = qm.text.empty() ? std::string("(image)") : FirstLineOf(qm.text);
+            if (!qm.atts.empty() && !qm.text.empty()) text += "   + image";
+            text = Ellipsize(g_body, 13.0f, text, w - 120.0f);
+            Text(dl, g_body, 13.0f, ImVec2(p.x + 72.0f, p.y + 7.0f), Fade(t.Text, a), text.c_str());
+
+            ImVec2 xmn(q.x - 28.0f, p.y + 3.0f), xmx(q.x - 4.0f, q.y - 3.0f);
+            ImGui::SetCursorScreenPos(xmn);
+            ImGui::PushID(i);
+            ImGui::InvisibleButton("##unqueue", ImVec2(xmx.x - xmn.x, xmx.y - xmn.y));
+            bool hov = ImGui::IsItemHovered();
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) remove = i;
+            ImGui::PopID();
+            ImVec2 c((xmn.x + xmx.x) * 0.5f, (xmn.y + xmx.y) * 0.5f);
+            ImU32 xc = Fade(hov ? t.Text : t.TextInactive, a);
+            dl->AddLine(ImVec2(c.x - 4.0f, c.y - 4.0f), ImVec2(c.x + 4.0f, c.y + 4.0f), xc, 1.3f);
+            dl->AddLine(ImVec2(c.x - 4.0f, c.y + 4.0f), ImVec2(c.x + 4.0f, c.y - 4.0f), xc, 1.3f);
+        }
+        if ((int)g_queue.size() > kQueueShown)
+        {
+            char more[32];
+            snprintf(more, sizeof(more), "+%d more queued", (int)g_queue.size() - kQueueShown);
+            Text(dl, g_mono, 11.0f, ImVec2(mn.x + 12.0f, mn.y + shown * (kQueueRowH + 4.0f) + 8.0f), Fade(t.TextInactive, a), more);
+        }
+        if (remove >= 0) g_queue.erase(g_queue.begin() + remove);
     }
 
     // ================================================================ chat view
@@ -1976,18 +2256,49 @@ namespace
         const Theme& t = theme();
         chat::State& st = chat::Get();
         float top = o.y + kBarH;
-        const float stripH = 44.0f;
 
         Sidebar(dl, ImVec2(o.x + 1.0f, top), ImVec2(o.x + kSideW, o.y + H - 1.0f), a);
 
         float x0 = o.x + kSideW, mw = W - kSideW;
-        Strip(dl, ImVec2(x0, top), mw, a);
-        dl->AddLine(ImVec2(x0, top + stripH - 0.5f), ImVec2(o.x + W, top + stripH - 0.5f), Fade(t.Border, a));
+        Header(dl, ImVec2(x0, top), mw, a);
+        dl->AddLine(ImVec2(x0, top + kHeaderH - 0.5f), ImVec2(o.x + W, top + kHeaderH - 0.5f), Fade(t.Border, a));
 
-        const float compH = 64.0f;
+        // The conversation column: messages, queued messages, then the composer card.
+        float colW = VMin(kColumnW, mw - 48.0f);
+        float cx = floorf(x0 + (mw - colW) * 0.5f);
+        float cardH = 124.0f + (g_pendingAtts.empty() ? 0.0f : 30.0f);
         float rise = (1.0f - a) * 16.0f;
-        Messages(ImVec2(x0 + kPad, top + stripH + 1.0f), ImVec2(o.x + W - kPad + 10.0f, o.y + H - kPad - compH - 12.0f + rise), a);
-        Composer(ImVec2(x0 + kPad, o.y + H - kPad - compH + rise), ImVec2(o.x + W - kPad, o.y + H - kPad + rise), a);
+        float cardTop = o.y + H - 18.0f - cardH + rise;
+        float qh = QueueHeight();
+
+        // Before anyone has written: what the composer can do, in the middle.
+        bool empty = true;
+        for (const auto& m : st.msgs) if (m.role != chat::Message::Notice) { empty = false; break; }
+        if (empty && st.ready)
+        {
+            float my = top + kHeaderH + (cardTop - qh - top - kHeaderH) * 0.42f;
+            char head[64];
+            snprintf(head, sizeof(head), "%s is ready", AgentName());
+            float hw = TextW(g_semi, 20.0f, head);
+            Text(dl, g_semi, 20.0f, ImVec2(floorf(x0 + (mw - hw) * 0.5f), my - 24.0f), Fade(t.Text, a), head);
+            const char* sub = "Ask about this folder. Click a file in the sidebar to mention it, or type / for commands.";
+            float sw = TextW(g_body, 13.5f, sub);
+            Text(dl, g_body, 13.5f, ImVec2(floorf(x0 + (mw - sw) * 0.5f), my + 6.0f), Fade(t.TextInactive, a), sub);
+        }
+
+        Messages(ImVec2(x0 + 1.0f, top + kHeaderH), ImVec2(o.x + W - 1.0f, cardTop - qh - 10.0f), a, colW);
+        if (qh > 0.0f) QueueRows(dl, ImVec2(cx, cardTop - qh - 4.0f), colW, a);
+        Composer(ImVec2(cx, cardTop), ImVec2(cx + colW, cardTop + cardH), a);
+
+        // Queued messages go out one per finished turn, oldest first.
+        if (!g_queue.empty() && st.running && st.ready && !st.busy)
+        {
+            Queued next = g_queue.front();
+            g_queue.erase(g_queue.begin());
+            Submit(next.text, next.atts);
+        }
+
+        RestoreEffort();
 
         // A finished turn may have renamed or added a session.
         if (g_wasBusy && !st.busy) g_historyFor = -1;
@@ -2138,7 +2449,10 @@ void ui::Draw()
             std::wstring exe;
             g_installed[i] = chat::FindExe(chat::BackendExe(ToolBackend(i)), exe);
         }
-        if (g_set.chatW > 0 && g_set.chatH > 0) ui::SetChatSize((float)g_set.chatW, (float)g_set.chatH);
+        // 960x680 was the previous default, and it got saved without the user
+        // ever resizing; read it as unset so the larger default applies.
+        bool oldDefault = (g_set.chatW == 960 && g_set.chatH == 680);
+        if (g_set.chatW > 0 && g_set.chatH > 0 && !oldDefault) ui::SetChatSize((float)g_set.chatW, (float)g_set.chatH);
     }
     if (g_set.tool < 0 || g_set.tool > 2) g_set.tool = 0;
     if (g_set.claudeModel < 0 || g_set.claudeModel >= (int)chat::ClaudeModels().size()) g_set.claudeModel = 0;

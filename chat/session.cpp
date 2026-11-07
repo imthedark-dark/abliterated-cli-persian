@@ -56,6 +56,10 @@ namespace chat
         int         g_idInit = -1, g_idNew = -1, g_idPrompt = -1, g_idList = -1;
         std::vector<int> g_configIds;             // set_config_option calls in flight
         std::vector<int> g_deleteIds;             // session/delete calls in flight
+        std::string g_effortId;                   // the agent's configId for effort
+        int         g_dropId = -1;                // session/delete for an unused session, on Stop
+        bool        g_dropDone = false;           // ...and its reply has arrived
+        bool        g_closePending = false;       // stdin closes once it has (or after 1.5 s)
         int         g_startupConfigs = 0;         // of those, how many gate "ready"
         bool        g_canLoad = false;            // agent advertised loadSession
         bool        g_loading = false;            // session/load replaying history
@@ -477,6 +481,60 @@ namespace chat
             fclose(f);
         }
 
+        // ---- renamed titles: %APPDATA%\abliterated.cli\titles.txt, one
+        // "<session id>\t<title>" per line, read once and rewritten on change.
+        std::vector<std::pair<std::string, std::string>> g_titles;
+        bool g_titlesLoaded = false;
+
+        std::wstring TitlesPath()
+        {
+            wchar_t appdata[MAX_PATH] = {};
+            if (!::GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH)) return std::wstring();
+            std::wstring dir = std::wstring(appdata) + L"\\abliterated.cli";
+            ::CreateDirectoryW(dir.c_str(), nullptr);
+            return dir + L"\\titles.txt";
+        }
+
+        void LoadTitles()
+        {
+            if (g_titlesLoaded) return;
+            g_titlesLoaded = true;
+            FILE* f = nullptr;
+            std::wstring path = TitlesPath();
+            if (path.empty() || _wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) return;
+            char line[1024];
+            while (fgets(line, sizeof(line), f))
+            {
+                size_t n = strlen(line);
+                while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+                const char* tab = strchr(line, '\t');
+                if (tab && tab > line && tab[1]) g_titles.emplace_back(std::string(line, (size_t)(tab - line)), std::string(tab + 1));
+            }
+            fclose(f);
+        }
+
+        void SaveTitles()
+        {
+            FILE* f = nullptr;
+            std::wstring path = TitlesPath();
+            if (path.empty() || _wfopen_s(&f, path.c_str(), L"wb") != 0 || !f) return;
+            for (const auto& t : g_titles) fprintf(f, "%s\t%s\n", t.first.c_str(), t.second.c_str());
+            fclose(f);
+        }
+
+        const std::string* RenamedTitle(const std::string& id)
+        {
+            LoadTitles();
+            for (const auto& t : g_titles) if (t.first == id) return &t.second;
+            return nullptr;
+        }
+
+        void ApplyTitles()
+        {
+            for (auto& h : g_s.history)
+                if (const std::string* t = RenamedTitle(h.id)) h.title = *t;
+        }
+
         void ScanClaudeHistory(const std::wstring& cwd)
         {
             g_s.history.clear();
@@ -520,6 +578,7 @@ namespace chat
             std::sort(g_s.history.begin(), g_s.history.end(),
                       [](const SessionInfo& a, const SessionInfo& b) { return a.sortKey > b.sortKey; });
             if (g_s.history.size() > 200) g_s.history.resize(200);
+            ApplyTitles();
             g_s.historyRev++;
         }
 
@@ -568,16 +627,20 @@ namespace chat
                 ",\"configId\":" + json::Quote(configId) + ",\"value\":" + json::Quote(value) + "}"));
         }
 
-        // Reads the model and mode lists, and what's selected, out of a
+        // Reads the model, mode and effort lists, and what's selected, out of a
         // configOptions array.
         void TakeConfig(const json::Value& opts)
         {
+            if (!opts.IsArray() || opts.arr.empty()) return;
+            bool sawEffort = false;
             for (const auto& co : opts.arr)
             {
                 const std::string& id = co["id"].Str();
-                bool isModel = (id == "model" || co["category"].Str() == "model");
-                bool isMode = (id == "mode" || co["category"].Str() == "mode");
-                if (!isModel && !isMode) continue;
+                const std::string& cat = co["category"].Str();
+                bool isModel = (id == "model" || cat == "model");
+                bool isMode = (id == "mode" || cat == "mode");
+                bool isEffort = (id == "effort" || cat == "thought_level");
+                if (!isModel && !isMode && !isEffort) continue;
                 std::vector<Choice> list;
                 for (const auto& o : co["options"].arr)
                     list.push_back({ o["value"].Str(), o["name"].Str().empty() ? o["value"].Str() : o["name"].Str() });
@@ -587,12 +650,32 @@ namespace chat
                     g_s.modelValue = co["currentValue"].Str();
                     g_s.model = g_s.modelValue;
                 }
-                else
+                else if (isMode)
                 {
                     g_s.modes = list;
                     g_s.modeValue = co["currentValue"].Str();
                 }
+                else
+                {
+                    sawEffort = true;
+                    g_effortId = id;
+                    g_s.efforts = list;
+                    g_s.effortValue = co["currentValue"].Str();
+                }
             }
+            // The list is per model: a model without effort levels drops the option.
+            if (!sawEffort) { g_s.efforts.clear(); g_s.effortValue.clear(); }
+            g_s.configRev++;
+        }
+
+        // An ACP session made at startup that nobody has written in (a reopened
+        // session counts as used).
+        bool UnusedAcpSession()
+        {
+            if (g_s.backend == Backend::Claude || g_acpSession.empty() || !g_opt.resumeId.empty()) return false;
+            for (const auto& m : g_s.msgs)
+                if (m.role == Message::User) return false;
+            return true;
         }
 
         // True (and forgets it) if `rid` answers one of our session/delete calls.
@@ -815,6 +898,8 @@ namespace chat
             if (method.IsNull() && !id.IsNull())
             {
                 int rid = (int)id.Num(-1);
+                // The empty session deleted on Stop: done either way, success or not.
+                if (rid == g_dropId) { g_dropDone = true; g_dropId = -1; return; }
                 const json::Value& err = m["error"];
                 std::string who = BackendName(g_s.backend);
                 if (!err.IsNull())
@@ -887,6 +972,7 @@ namespace chat
                     }
                     std::sort(g_s.history.begin(), g_s.history.end(),
                               [](const SessionInfo& a, const SessionInfo& b) { return a.sortKey > b.sortKey; });
+                    ApplyTitles();
                     g_s.historyRev++;
                 }
                 else if (TakeDeleteReply(rid)) RefreshHistory();
@@ -942,6 +1028,7 @@ namespace chat
             // Closing the job kills anything still in it (kill-on-close).
             if (g_p->job) { ::CloseHandle(g_p->job); g_p->job = nullptr; }
             g_p.reset();
+            g_closePending = false;
             g_permInputs.clear();
         }
 
@@ -1210,6 +1297,12 @@ namespace chat
     bool Start(const Options& opt, std::string& err)
     {
         Stop();
+        // Let an empty session's delete land before the old agent is killed.
+        for (DWORD t0 = ::GetTickCount(); g_p && g_closePending && ::GetTickCount() - t0 < 1600; )
+        {
+            Pump();
+            ::Sleep(10);
+        }
         Cleanup();
 
         std::wstring exe;
@@ -1285,6 +1378,9 @@ namespace chat
         g_idInit = g_idNew = g_idPrompt = g_idList = -1;
         g_configIds.clear();
         g_deleteIds.clear();
+        g_effortId.clear();
+        g_dropId = -1;
+        g_dropDone = false;
         g_startupConfigs = 0;
         g_canLoad = g_loading = false;
         g_acpSession.clear();
@@ -1356,6 +1452,14 @@ namespace chat
             SetConfig("mode", value);
     }
 
+    void SetEffort(const std::string& value)
+    {
+        if (!g_p || value.empty() || value == g_s.effortValue) return;
+        if (g_s.backend == Backend::Claude || g_acpSession.empty() || g_effortId.empty()) return;
+        g_s.effortValue = value;
+        SetConfig(g_effortId.c_str(), value);
+    }
+
     void RefreshHistory()
     {
         if (g_s.backend == Backend::Claude)
@@ -1400,11 +1504,53 @@ namespace chat
             g_deleteIds.push_back(Rpc("session/delete", "{\"sessionId\":" + json::Quote(id) + "}"));
         }
 
-        // Drop the row now so it vanishes without waiting for a refresh.
+        // Drop the row now so it vanishes without waiting for a refresh, and
+        // any title it was given.
         for (auto it = g_s.history.begin(); it != g_s.history.end(); ++it)
             if (it->id == id) { g_s.history.erase(it); break; }
+        LoadTitles();
+        for (auto it = g_titles.begin(); it != g_titles.end(); ++it)
+            if (it->first == id) { g_titles.erase(it); SaveTitles(); break; }
         g_s.historyRev++;
         g_s.revision++;
+    }
+
+    void RenameSession(const std::string& id, const std::string& title)
+    {
+        if (id.empty()) return;
+        LoadTitles();
+        // One line per title: tabs and newlines would break the file.
+        std::string clean;
+        for (char c : title) clean += (c == '\t' || c == '\n' || c == '\r') ? ' ' : c;
+        while (!clean.empty() && clean.back() == ' ') clean.pop_back();
+        while (!clean.empty() && clean[0] == ' ') clean.erase(0, 1);
+        if (clean.size() > 200) clean.resize(200);
+
+        for (auto it = g_titles.begin(); it != g_titles.end(); ++it)
+            if (it->first == id) { g_titles.erase(it); break; }
+        if (!clean.empty()) g_titles.emplace_back(id, clean);
+        SaveTitles();
+
+        // Empty = back to the agent's title, which only a re-read brings back.
+        if (clean.empty()) RefreshHistory();
+        else
+            for (auto& h : g_s.history)
+                if (h.id == id) h.title = clean;
+        g_s.historyRev++;
+        g_s.revision++;
+    }
+
+    std::string SessionTitle()
+    {
+        if (!g_s.sessionId.empty())
+        {
+            if (const std::string* t = RenamedTitle(g_s.sessionId)) return *t;
+            for (const auto& h : g_s.history)
+                if (h.id == g_s.sessionId && h.title != "(untitled)") return h.title;
+        }
+        for (const auto& m : g_s.msgs)
+            if (m.role == Message::User && !m.text.empty()) return FirstLine(m.text);
+        return std::string();
     }
 
     // Standard base64, no line breaks. Used for inlining image bytes into the
@@ -1560,10 +1706,21 @@ namespace chat
     void Stop()
     {
         if (!g_p || g_stopping) return;
-        // Both agents exit on stdin EOF; Pump() kills them if they linger.
-        if (g_p->inW) { ::CloseHandle(g_p->inW); g_p->inW = nullptr; }
         g_stopping = true;
         g_stopTick = ::GetTickCount();
+        // An ACP agent creates its session the moment the chat opens. If nobody
+        // wrote in it, delete it on the way out, so opening the app or pressing
+        // New chat doesn't leave an empty "(untitled)" chat behind. stdin closes
+        // once the agent answers (Pump), or after 1.5 s.
+        if (UnusedAcpSession() && g_p->inW)
+        {
+            g_dropDone = false;
+            g_dropId = Rpc("session/delete", "{\"sessionId\":" + json::Quote(g_acpSession) + "}");
+            g_closePending = true;
+            return;
+        }
+        // Both agents exit on stdin EOF; Pump() kills them if they linger.
+        if (g_p->inW) { ::CloseHandle(g_p->inW); g_p->inW = nullptr; }
     }
 
     void Pump()
@@ -1589,7 +1746,13 @@ namespace chat
             g_s.revision++;
         }
 
-        if (g_stopping && ::GetTickCount() - g_stopTick > 3000 && g_p->job)
+        if (g_closePending && (g_dropDone || ::GetTickCount() - g_stopTick > 1500))
+        {
+            if (g_p->inW) { ::CloseHandle(g_p->inW); g_p->inW = nullptr; }
+            g_closePending = false;
+        }
+
+        if (g_stopping && ::GetTickCount() - g_stopTick > 4500 && g_p->job)
             ::TerminateJobObject(g_p->job, 1);
 
         if (done && ::WaitForSingleObject(g_p->proc, 0) == WAIT_OBJECT_0)

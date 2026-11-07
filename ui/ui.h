@@ -36,6 +36,9 @@ namespace ui
         int  claudeModel = 0;         // index into chat::ClaudeModels()
         bool acceptEdits = false;     // --permission-mode acceptEdits
         int  chatW = 0, chatH = 0;    // the chat's size, once the user has resized it
+        // Effort chosen per model, keyed "<agent>|<model id>" (e.g.
+        // "opencode|opencode/big-pickle"), re-applied whenever that model is picked.
+        std::vector<std::pair<std::string, std::string>> efforts;
     };
 
     void SetHost(const Host& host);
