@@ -8,13 +8,16 @@
 //             The initialize reply carries the slash commands; set_model and
 //             set_permission_mode switch live. Checked against Claude Code 2.1.310.
 //
-//   ACP       `opencode acp` / `omp acp` — Agent Client Protocol: JSON-RPC 2.0,
+//   ACP       `opencode acp` / `agy acp` — Agent Client Protocol: JSON-RPC 2.0,
 //             one object per line on stdio. initialize -> session/new (or
 //             session/load to resume, which replays the history as updates) ->
 //             session/prompt, with session/update notifications and
 //             session/request_permission. Model and mode go through
 //             session/set_config_option; session/list gives past sessions.
-//             Checked against OpenCode 2.0.32. oh-my-pi speaks the same protocol.
+//             Checked against OpenCode 2.0.32. Antigravity CLI (agy, Google)
+//             ships the same protocol as `agy acp`, its documented editor
+//             integration; it needs a Google sign-in first (`agy` once in a
+//             terminal, or `agy acp --login`).
 //
 // Threading: reader threads only queue raw lines. Parsing and every change to
 // State happen on the UI thread in Pump(), so the UI reads State without locks.
@@ -25,7 +28,7 @@
 
 namespace chat
 {
-    enum class Backend { Claude, OpenCode, Omp };
+    enum class Backend { Claude, OpenCode, Antigravity, DeepSeek };
     enum class Perm { None, Pending, Allowed, Denied };
 
     // One choice on a permission request. `kind` is ACP's: allow_once,
@@ -89,6 +92,9 @@ namespace chat
         bool ready = false;            // accepting messages
         bool busy = false;             // a turn is in flight
         bool thinking = false;
+        // Set by Pump() when an opencode quota-exhaustion line shows up on
+        // stderr. UI watches this to offer / trigger an IP rotation.
+        bool quotaHit = false;
         std::string sessionId, model, cwd;
         double cost = 0.0;
         long long ctxUsed = 0, ctxSize = 0;   // ACP agents report context use
@@ -113,16 +119,22 @@ namespace chat
     struct Options
     {
         Backend backend = Backend::Claude;
-        std::wstring cwd;              // working folder
+        std::string cwd;               // working folder (UTF-8)
         std::string model;             // empty = the agent's own default
         std::string mode;              // Claude: "default" / "acceptEdits" / "plan"; ACP: a mode value
         std::string resumeId;          // continue this session instead of starting one
+
+        // OpenCode-only. UI fills these when ui::Settings::ocRotateIp is on;
+        // ignored for every other backend. Keeps session.cpp free of UI includes.
+        bool        ocSpoof = false;             // inject OPENCODE_* headers
+        std::string ocClientUA;                  // e.g. "opencode/1.18.25"
+        std::string ocProxyUrl;                  // "http://127.0.0.1:40000" or ""
     };
 
     State& Get();
 
-    const char* BackendName(Backend b);    // "Claude", "OpenCode", "oh-my-pi"
-    const wchar_t* BackendExe(Backend b);  // claude, opencode, omp
+    const char* BackendName(Backend b);    // "Claude", "OpenCode", "Antigravity", "DeepSeek Harness"
+    const char* BackendExe(Backend b);     // claude, opencode, agy, dsh
 
     // Claude models offered (4.7 and below) and Claude's permission modes.
     const std::vector<Choice>& ClaudeModels();
@@ -131,7 +143,7 @@ namespace chat
     // Resolves an agent binary: <name>.exe on PATH, the .exe behind npm's
     // <name>.cmd shim (never the .cmd itself — cmd.exe mangles arguments), or
     // the usual per-user install folders.
-    bool FindExe(const wchar_t* name, std::wstring& exe);
+    bool FindExe(const char* name, std::string& exe);
 
     // Runs `opencode models` and returns one provider/model id per entry.
     // Blocking; call it from a worker thread.
@@ -164,4 +176,12 @@ namespace chat
     std::string SessionTitle();
     void Stop();                       // closes stdin; killed if it lingers
     void Pump();                       // once per frame on the UI thread
+
+    // Opencode-only "deep reset": Stop(), kill any stray opencode processes,
+    // move %USERPROFILE%\.local\share\opencode\{storage,opencode.db*} to
+    // <Desktop>\opencode_chats_archiviate\<timestamp>\, and delete the token
+    // cache. Mirrors opencode3.bat's behaviour so an existing archive folder
+    // keeps working. Call on the UI thread; does its own I/O inline since
+    // the caller has just Stop()'d and waited.
+    bool DeepResetOpencode(std::string& err);
 }

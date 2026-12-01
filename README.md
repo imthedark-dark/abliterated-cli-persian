@@ -3,22 +3,21 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/platform-windows%2010%20%2F%2011-000000?style=for-the-badge" alt="platform">
+  <img src="https://img.shields.io/badge/platform-windows%2010%20%2F%2011%20%7C%20linux-000000?style=for-the-badge" alt="platform">
   <img src="https://img.shields.io/badge/c%2B%2B-17-000000?style=for-the-badge&logo=cplusplus&logoColor=white" alt="c++17">
-  <img src="https://img.shields.io/badge/renderer-d3d11-000000?style=for-the-badge" alt="d3d11">
+  <img src="https://img.shields.io/badge/renderer-d3d11%20%7C%20opengl-000000?style=for-the-badge" alt="renderer">
   <img src="https://img.shields.io/badge/ui-dear%20imgui-000000?style=for-the-badge" alt="dear imgui">
   <img src="https://img.shields.io/badge/jailbreak-built--in-000000?style=for-the-badge" alt="jailbreak">
 </p>
 
-<p>
-  <img src="https://img.shields.io/badge/claude%20code-opus%204.7%20and%20below-ffffff?style=flat-square&labelColor=000000" alt="claude code">
-  <img src="https://img.shields.io/badge/opencode-acp-ffffff?style=flat-square&labelColor=000000" alt="opencode acp">
-  <img src="https://img.shields.io/badge/oh--my--pi-acp-ffffff?style=flat-square&labelColor=000000" alt="omp acp">
-</p>
+a clean, sleek imgui-based launcher that runs your coding-agent CLI as a chat app, with a jailbreak built in.
 
-a clean, sleek imgui-based launcher that runs your claude / opencode cli as a chat app, with a jailbreak built in.
+supported agents:
 
-works on most models — opus 4.7 and below, and most opencode models.
+- **Claude Code** — stream-json SDK protocol; `--append-system-prompt-file` carries the jailbreak.
+- **OpenCode** — ACP (Agent Client Protocol); a workspace `opencode.jsonc` carries the jailbreak.
+- **Antigravity CLI (`agy`)** — ACP; the jailbreak is sent as `_meta.antigravity.systemPrompt.append` in `session/new` / `session/load`.
+- **DeepSeek Harness (`dsh`)** — `dsh --profile headless --json`, one process per message, resumed by `--session-id`.
 
 ---
 
@@ -26,33 +25,41 @@ works on most models — opus 4.7 and below, and most opencode models.
 
 pick a folder, pick a tool, pick a model. the agent starts in that folder and the window grows to show the chat.
 
-the jailbreak is embedded in the exe as a win32 resource (`assets/jb.md` → `IDR_JB_MD`). at launch it's extracted to `%LOCALAPPDATA%\abliterated.cli\jb.md` and wired in through each tool's own config — claude gets `--append-system-prompt-file`, opencode gets a workspace `opencode.jsonc` with `instructions`. dev builds that still have `assets/jb.md` next to the exe use that copy instead, so you can edit without a rebuild.
+the jailbreak is embedded in the exe as a Win32 resource (`assets/jb.md` → `IDR_JB_MD`) on Windows, and as a generated header (`res/jb_data.h`) on Linux. at launch it's extracted to the per-user data dir and wired in through each tool's own config. dev builds that still have `assets/jb.md` next to the exe use that copy instead, so you can edit without a rebuild.
 
-native windows app, black and white, square, borderless, animated. built in c++ on dear imgui + d3d11 with a small widget layer on top (`velo`).
+native app, black and white, square, borderless, animated. Windows uses dear imgui + D3D11; Linux uses SDL2 + OpenGL3. A small widget layer (`velo`) sits on top of ImGui.
 
-## supported
+## cloudflare WARP
 
-- **claude code** — opus 4.7 and below, sonnet, haiku. uses the stream-json sdk protocol.
-- **opencode** — most provider/model ids opencode exposes. uses acp (agent client protocol).
-- **oh-my-pi** — same acp wire, swappable.
+OpenCode-only. When **Rotate IP (WARP)** is on, the launcher:
 
-live model switching, live permission-mode switching, slash commands, and session resume all work through the same ui.
-
-attach images with **Ctrl+V** (clipboard, including Snipping Tool) or by **dragging image files** (png / jpg / jpeg / webp / gif) onto the window. attached images show as chips above the composer and are sent inline — claude as `image` content blocks, acp as `image` content blocks.
+- finds `warp-cli` and `opencode`,
+- puts WARP into proxy mode at `127.0.0.1:40000`,
+- verifies the proxy with an HTTPS trace before handing `HTTP_PROXY` to opencode,
+- rotates `disconnect → registration new → connect` until the exit IP actually changes (up to 4 tries),
+- persists the last exit IP so a cold start never reuses it,
+- reads quota lines from opencode's own log and auto-rotates + resumes the session.
 
 ## build
 
-- windows 10 / 11
-- visual studio 2022, desktop c++ workload
-- windows sdk
+### Windows
 
-open `abliterated.sln`, pick **release / x64**, build. output lands at `bin/release/abliterated.exe`.
+- Windows 10 / 11
+- Visual Studio 2022, desktop C++ workload
+- open `abliterated.sln`, pick **Release / x64**, build. output: `bin/release/abliterated.exe`.
 
-no vcpkg, no cmake. dear imgui ships in-tree under `backend/imgui/`.
+### Linux
+
+```sh
+sudo apt install libsdl2-dev libgl1-mesa-dev cmake
+cmake -S . -B build
+cmake --build build
+./build/abliterated
+```
+
+No vcpkg, no vendored third-party libraries beyond the bundled Dear ImGui and its SDL2/OpenGL3 backends.
 
 ## run
-
-`abliterated.exe`. pick a folder, pick a tool, pick a model, hit the star.
 
 the agent binaries aren't bundled — install them yourself:
 
@@ -61,22 +68,25 @@ npm i -g @anthropic-ai/claude-code
 npm i -g opencode-ai
 ```
 
-make sure `claude` / `opencode` are on `PATH`. settings persist to `%APPDATA%\abliterated.cli\settings.txt`.
+Antigravity CLI (`agy`) needs a Google sign-in first (`agy` once in a terminal, or `agy acp --login`). DeepSeek Harness ships its `dsh` CLI inside the Desktop app; the launcher finds it there, and exports `DEEPSEEK_API_KEY` from `~/.dsh/.credentials.yaml` when present.
+
+settings persist to `%APPDATA%\abliterated.cli\settings.txt` on Windows, or `$XDG_CONFIG_HOME/abliterated.cli/settings.txt` on Linux.
 
 ## layout
 
 ```
-main.cpp            win32 + d3d11 host
-ui/                 launcher and chat screens
-chat/               claude stream-json + acp drivers, one shared state
+main.cpp            Windows host: win32 + d3d11
+main_linux.cpp      Linux host: SDL2 + OpenGL3
+ui/                 launcher, chat, first-run setup
+chat/               claude stream-json, ACP, and dsh headless drivers
+setup/              first-run detection and installers
 backend/velo/       custom widget layer over imgui
-backend/imgui/      bundled dear imgui
+backend/imgui/      bundled dear imgui + SDL2/OpenGL3 backends
+backend/warp/       WARP detection, proxy verification, rotation, installers
+backend/platform/   paths, POSIX/Win32 process pipes, clipboard, downloads
 assets/fonts/       poppins (ofl)
-assets/logo.png     banner (readme header)
-assets/icon.png     star glyph (source for the exe icon)
-assets/icon.ico     multi-size app icon (256/128/64/48/32/16)
-assets/jb.md        the jailbreak (embedded into the exe via res/abliterated.rc)
-res/                resource script and ids
+assets/jb.md        the jailbreak
+res/                resource script, ids, generated jb_data.h
 ```
 
 ## credits

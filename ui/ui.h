@@ -13,7 +13,7 @@
 
 namespace ui
 {
-    enum Tool { Tool_OpenCode = 0, Tool_Claude = 1, Tool_Omp = 2 };
+    enum Tool { Tool_OpenCode = 0, Tool_Claude = 1, Tool_Antigravity = 2, Tool_DeepSeek = 3 };
 
     // Platform callbacks the host fills in.
     struct Host
@@ -32,6 +32,7 @@ namespace ui
         char opencodeModel[160] = ""; // provider/model id; "" = OpenCode's own default
         bool planMode = false;        // OpenCode's read-only "plan" mode
         bool skipPrompt = false;      // "don't ask again" on the star / follow prompt
+        bool introDone = false;       // the first-run intro has been through (or skipped)
         char folder[520] = "";        // working folder for either tool (UTF-8)
         int  claudeModel = 0;         // index into chat::ClaudeModels()
         bool acceptEdits = false;     // --permission-mode acceptEdits
@@ -39,6 +40,13 @@ namespace ui
         // Effort chosen per model, keyed "<agent>|<model id>" (e.g.
         // "opencode|opencode/big-pickle"), re-applied whenever that model is picked.
         std::vector<std::pair<std::string, std::string>> efforts;
+
+        // OpenCode IP rotation (OpenCode only). When on, the
+        // launcher routes opencode through Cloudflare WARP at 127.0.0.1:40000
+        // and injects CLI-synthesizer env headers on every spawn. First flip
+        // on prompts the user to install WARP + opencode if either is missing.
+        bool ocRotateIp = false;
+        char ocClientUA[64] = "opencode/1.18.25";
     };
 
     void SetHost(const Host& host);
@@ -74,5 +82,5 @@ namespace ui
     // Called from main.cpp's WM_DROPFILES. Any supported image file in the drop
     // (png / jpg / jpeg / webp / gif) is loaded and queued as a pending
     // attachment on the composer; non-image files are ignored.
-    void OnFilesDropped(const std::vector<std::wstring>& paths);
+    void OnFilesDropped(const std::vector<std::string>& paths);
 }

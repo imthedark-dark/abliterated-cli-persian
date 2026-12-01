@@ -19,6 +19,8 @@
 #include "velo.h"
 #include "ui.h"
 #include "chat/session.h"
+#include "backend/warp/warp.h"
+#include "backend/platform/platform.h"
 #include "res/resource.h"
 
 #include <d3d11.h>
@@ -233,6 +235,9 @@ static void LoadSettings()
     FILE* f = nullptr;
     if (_wfopen_s(&f, path, L"r") != 0 || !f) return;
     ui::Settings& s = ui::GetSettings();
+    // A settings file from before the intro existed means this isn't a first
+    // install: no introDone line reads as done.
+    bool sawIntro = false;
     char line[640];
     while (fgets(line, sizeof(line), f))
     {
@@ -246,8 +251,11 @@ static void LoadSettings()
         else if (sscanf_s(line, "claudeModel=%d", &v) == 1) s.claudeModel = v;
         else if (sscanf_s(line, "acceptEdits=%d", &v) == 1) s.acceptEdits = v != 0;
         else if (sscanf_s(line, "skipPrompt=%d", &v) == 1) s.skipPrompt = v != 0;
+        else if (sscanf_s(line, "introDone=%d", &v) == 1) { s.introDone = v != 0; sawIntro = true; }
         else if (sscanf_s(line, "chatW=%d", &v) == 1) s.chatW = v;
         else if (sscanf_s(line, "chatH=%d", &v) == 1) s.chatH = v;
+        else if (sscanf_s(line, "ocRotateIp=%d", &v) == 1) s.ocRotateIp = v != 0;
+        else if (strncmp(line, "ocClientUA=", 11) == 0) snprintf(s.ocClientUA, sizeof(s.ocClientUA), "%s", line + 11);
         else if (strncmp(line, "effort:", 7) == 0)
         {
             // effort:<agent>|<model>=<value>; model ids never contain '='.
@@ -255,6 +263,7 @@ static void LoadSettings()
             if (eq && eq > line + 7) s.efforts.emplace_back(std::string(line + 7, (size_t)(eq - (line + 7))), std::string(eq + 1));
         }
     }
+    if (!sawIntro) s.introDone = true;
     fclose(f);
 }
 
@@ -265,8 +274,10 @@ static void SaveSettings()
     FILE* f = nullptr;
     if (_wfopen_s(&f, path, L"w") != 0 || !f) return;
     const ui::Settings& s = ui::GetSettings();
-    fprintf(f, "tool=%d\nopencodeModel=%s\nplanMode=%d\nskipPrompt=%d\nclaudeModel=%d\nacceptEdits=%d\nchatW=%d\nchatH=%d\nfolder=%s\n",
-            s.tool, s.opencodeModel, s.planMode ? 1 : 0, s.skipPrompt ? 1 : 0, s.claudeModel, s.acceptEdits ? 1 : 0, s.chatW, s.chatH, s.folder);
+    fprintf(f, "tool=%d\nopencodeModel=%s\nplanMode=%d\nskipPrompt=%d\nclaudeModel=%d\nacceptEdits=%d\nchatW=%d\nchatH=%d\nfolder=%s\nocRotateIp=%d\nocClientUA=%s\n",
+            s.tool, s.opencodeModel, s.planMode ? 1 : 0, s.skipPrompt ? 1 : 0, s.claudeModel, s.acceptEdits ? 1 : 0, s.chatW, s.chatH, s.folder,
+            s.ocRotateIp ? 1 : 0, s.ocClientUA);
+    fprintf(f, "introDone=%d\n", s.introDone ? 1 : 0);
     for (const auto& e : s.efforts)
         fprintf(f, "effort:%s=%s\n", e.first.c_str(), e.second.c_str());
     fclose(f);
@@ -379,14 +390,14 @@ static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
         // Non-image extensions are filtered in ui::OnFilesDropped.
         HDROP hDrop = (HDROP)wParam;
         UINT count = ::DragQueryFileW(hDrop, 0xFFFFFFFF, nullptr, 0);
-        std::vector<std::wstring> paths;
+        std::vector<std::string> paths;
         paths.reserve(count);
         for (UINT i = 0; i < count; i++)
         {
             UINT need = ::DragQueryFileW(hDrop, i, nullptr, 0);
             std::wstring p(need, L'\0');
             ::DragQueryFileW(hDrop, i, p.data(), need + 1);
-            paths.push_back(std::move(p));
+            paths.push_back(platform::Narrow(p));
         }
         ::DragFinish(hDrop);
         ui::OnFilesDropped(paths);
@@ -526,6 +537,9 @@ static int Run()
         if (::GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH))
             ::WideCharToMultiByte(CP_UTF8, 0, home, -1, ui::GetSettings().folder, (int)sizeof(ui::GetSettings().folder), nullptr, nullptr);
     }
+    // Probe for WARP + opencode once at startup; Pump() in ui::Draw promotes
+    // the results into warp::GetState() / WarpInstalled() when they land.
+    warp::Probe();
     ui::Host host;
     host.Minimize = HostMinimize;
     host.Close = HostClose;

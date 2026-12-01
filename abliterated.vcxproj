@@ -47,7 +47,7 @@
   <ItemDefinitionGroup>
     <ClCompile>
       <LanguageStandard>stdcpp17</LanguageStandard>
-      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)ui;$(ProjectDir)backend\velo;$(ProjectDir)backend\imgui;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(ProjectDir)ui;$(ProjectDir)backend\velo;$(ProjectDir)backend\imgui;$(ProjectDir)backend\warp;$(ProjectDir)backend\platform;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;WIN32_LEAN_AND_MEAN;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <WarningLevel>Level3</WarningLevel>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
@@ -101,11 +101,13 @@
   <ItemGroup>
     <ClCompile Include="ui\ui.cpp" />
     <ClCompile Include="chat\session.cpp" />
+    <ClCompile Include="setup\setup.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="ui\ui.h" />
     <ClInclude Include="chat\session.h" />
     <ClInclude Include="chat\json.h" />
+    <ClInclude Include="setup\setup.h" />
   </ItemGroup>
 
   <!-- ================================================== backend: velo -->
@@ -118,6 +120,22 @@
     <ClInclude Include="backend\velo\velo.h" />
     <ClInclude Include="backend\velo\velo_internal.h" />
     <ClInclude Include="backend\velo\velo_lucide.h" />
+  </ItemGroup>
+
+  <!-- ================================================== backend: warp -->
+  <ItemGroup>
+    <ClCompile Include="backend\warp\warp.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="backend\warp\warp.h" />
+  </ItemGroup>
+
+  <!-- ================================================== backend: platform -->
+  <ItemGroup>
+    <ClCompile Include="backend\platform\platform.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="backend\platform\platform.h" />
   </ItemGroup>
 
   <!-- ================================================== backend: Dear ImGui -->

@@ -10,13 +10,28 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifdef _WIN32
 #include <windows.h>
 #include <shlobj.h>
+#include <shellapi.h>
+#include <tlhelp32.h>
 #include "../res/resource.h"
+#else
+#include "../res/jb_data.h"
+#endif
+#include "../backend/platform/platform.h"
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
 #include <deque>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -31,9 +46,7 @@ namespace chat
         // draining a pipe after Stop() never touches freed memory.
         struct Proc
         {
-            HANDLE inW = nullptr;
-            HANDLE proc = nullptr;
-            HANDLE job = nullptr;
+            platform::Process p;
             std::mutex m;
             std::deque<std::string> lines;
             std::string errTail;
@@ -44,8 +57,19 @@ namespace chat
         State   g_s;
         Options g_opt;
         bool    g_stopping = false;
-        DWORD   g_stopTick = 0;
+        long long g_stopTick = 0;
         int     g_reqCounter = 0;
+
+        long long NowMs()
+        {
+            using namespace std::chrono;
+            return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+        }
+
+        void SleepMs(int ms)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+        }
 
         // Tool inputs for pending Claude permission requests, keyed by request id:
         // an allow has to echo the input back as `updatedInput`.
@@ -64,23 +88,26 @@ namespace chat
         bool        g_canLoad = false;            // agent advertised loadSession
         bool        g_loading = false;            // session/load replaying history
         std::string g_acpSession;
+        // The jailbreak text, read once per Start(). Claude gets it as a file,
+        // OpenCode as opencode.jsonc instructions, Antigravity as ACP _meta.
+        std::string g_jbText;
 
-        std::string Narrow(const std::wstring& w)
-        {
-            if (w.empty()) return std::string();
-            int n = ::WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
-            std::string s((size_t)n, '\0');
-            ::WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &s[0], n, nullptr, nullptr);
-            return s;
-        }
+        // OpenCode's own log; quota lines are read from the byte offset at launch,
+        // the same way opencode2.txt's :check_quota does.
+        std::string g_logPath;
+        long long   g_logOffset = 0;
 
-        void Reader(std::shared_ptr<Proc> p, HANDLE h, bool isErr)
+        std::string Narrow(const std::wstring& w) { return platform::Narrow(w); }
+        std::wstring Widen(const std::string& s) { return platform::Widen(s); }
+
+        void Reader(std::shared_ptr<Proc> p, bool isErr)
         {
             std::string buf;
             char tmp[8192];
-            DWORD n = 0;
-            while (::ReadFile(h, tmp, sizeof(tmp), &n, nullptr) && n > 0)
+            for (;;)
             {
+                int n = platform::ReadSome(p->p, tmp, sizeof(tmp), isErr);
+                if (n <= 0) break;
                 std::lock_guard<std::mutex> lock(p->m);
                 if (isErr)
                 {
@@ -98,7 +125,7 @@ namespace chat
                     if (!line.empty()) p->lines.push_back(std::move(line));
                 }
             }
-            ::CloseHandle(h);
+            platform::CloseRead(p->p, isErr);
             if (!isErr)
             {
                 std::lock_guard<std::mutex> lock(p->m);
@@ -109,11 +136,10 @@ namespace chat
 
         void WriteLine(const std::string& s)
         {
-            if (!g_p || !g_p->inW) return;
+            if (!g_p || !g_p->p.inW) return;
             std::string line = s;
             line += '\n';
-            DWORD w = 0;
-            ::WriteFile(g_p->inW, line.data(), (DWORD)line.size(), &w, nullptr);
+            platform::WriteAll(g_p->p, line.data(), line.size());
         }
 
         // ============================================================ chat model
@@ -425,17 +451,16 @@ namespace chat
         // ---- Claude history: transcripts in ~/.claude/projects/<folder>/<id>.jsonl,
         // where <folder> is the working folder with every non-alphanumeric
         // character replaced by '-'.
-        std::wstring ClaudeProjectDir(const std::wstring& cwd)
+        std::string ClaudeProjectDir(const std::string& cwd)
         {
-            wchar_t base[MAX_PATH] = {};
-            std::wstring root;
-            if (::GetEnvironmentVariableW(L"CLAUDE_CONFIG_DIR", base, MAX_PATH)) root = base;
-            else if (::GetEnvironmentVariableW(L"USERPROFILE", base, MAX_PATH)) root = std::wstring(base) + L"\\.claude";
-            else return std::wstring();
-            std::wstring enc = cwd;
+            std::string root;
+            if (const char* env = std::getenv("CLAUDE_CONFIG_DIR")) root = env;
+            else root = platform::Join(platform::HomeDir(), ".claude");
+            if (root.empty()) return std::string();
+            std::string enc = cwd;
             for (auto& c : enc)
-                if (!((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') || (c >= L'0' && c <= L'9'))) c = L'-';
-            return root + L"\\projects\\" + enc;
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) c = '-';
+            return platform::Join(platform::Join(root, "projects"), enc);
         }
 
         // A user line's own text, or "" for tool results, system-injected
@@ -454,31 +479,24 @@ namespace chat
         // Calls `fn` with each user / assistant line of a transcript. Other lines
         // (attachments, request blobs) can be large and are skipped unparsed.
         template <class F>
-        void ForEachTranscriptLine(const std::wstring& path, size_t maxBytes, F fn)
+        void ForEachTranscriptLine(const std::string& path, size_t maxBytes, F fn)
         {
-            FILE* f = nullptr;
-            if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) return;
+            std::ifstream f(path, std::ios::binary);
+            if (!f) return;
             std::string line;
             size_t total = 0;
-            char buf[65536];
-            size_t n;
             bool stop = false;
-            while (!stop && (n = fread(buf, 1, sizeof(buf), f)) > 0)
+            while (!stop && std::getline(f, line))
             {
-                for (size_t i = 0; i < n && !stop; i++)
+                total += line.size() + 1;
+                if (line.find("\"type\":\"user\"") != std::string::npos ||
+                    line.find("\"type\":\"assistant\"") != std::string::npos)
                 {
-                    if (buf[i] != '\n') { line += buf[i]; continue; }
-                    if (line.find("\"type\":\"user\"") != std::string::npos || line.find("\"type\":\"assistant\"") != std::string::npos)
-                    {
-                        json::Value v = json::Parse(line);
-                        if (v.IsObject() && !fn(v)) stop = true;
-                    }
-                    line.clear();
+                    json::Value v = json::Parse(line);
+                    if (v.IsObject() && !fn(v)) stop = true;
                 }
-                total += n;
                 if (maxBytes && total >= maxBytes) break;
             }
-            fclose(f);
         }
 
         // ---- renamed titles: %APPDATA%\abliterated.cli\titles.txt, one
@@ -486,40 +504,33 @@ namespace chat
         std::vector<std::pair<std::string, std::string>> g_titles;
         bool g_titlesLoaded = false;
 
-        std::wstring TitlesPath()
+        std::string TitlesPath()
         {
-            wchar_t appdata[MAX_PATH] = {};
-            if (!::GetEnvironmentVariableW(L"APPDATA", appdata, MAX_PATH)) return std::wstring();
-            std::wstring dir = std::wstring(appdata) + L"\\abliterated.cli";
-            ::CreateDirectoryW(dir.c_str(), nullptr);
-            return dir + L"\\titles.txt";
+            platform::MakeDirs(platform::ConfigDir());
+            return platform::Join(platform::ConfigDir(), "titles.txt");
         }
 
         void LoadTitles()
         {
             if (g_titlesLoaded) return;
             g_titlesLoaded = true;
-            FILE* f = nullptr;
-            std::wstring path = TitlesPath();
-            if (path.empty() || _wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) return;
-            char line[1024];
-            while (fgets(line, sizeof(line), f))
+            std::ifstream f(TitlesPath(), std::ios::binary);
+            if (!f) return;
+            std::string line;
+            while (std::getline(f, line))
             {
-                size_t n = strlen(line);
-                while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
-                const char* tab = strchr(line, '\t');
-                if (tab && tab > line && tab[1]) g_titles.emplace_back(std::string(line, (size_t)(tab - line)), std::string(tab + 1));
+                while (!line.empty() && (line.back() == '\r')) line.pop_back();
+                size_t tab = line.find('\t');
+                if (tab != std::string::npos && tab > 0 && tab + 1 < line.size())
+                    g_titles.emplace_back(line.substr(0, tab), line.substr(tab + 1));
             }
-            fclose(f);
         }
 
         void SaveTitles()
         {
-            FILE* f = nullptr;
-            std::wstring path = TitlesPath();
-            if (path.empty() || _wfopen_s(&f, path.c_str(), L"wb") != 0 || !f) return;
-            for (const auto& t : g_titles) fprintf(f, "%s\t%s\n", t.first.c_str(), t.second.c_str());
-            fclose(f);
+            std::ofstream f(TitlesPath(), std::ios::binary | std::ios::trunc);
+            if (!f) return;
+            for (const auto& t : g_titles) f << t.first << '\t' << t.second << '\n';
         }
 
         const std::string* RenamedTitle(const std::string& id)
@@ -535,45 +546,50 @@ namespace chat
                 if (const std::string* t = RenamedTitle(h.id)) h.title = *t;
         }
 
-        void ScanClaudeHistory(const std::wstring& cwd)
+        void ScanClaudeHistory(const std::string& cwd)
         {
             g_s.history.clear();
-            std::wstring dir = ClaudeProjectDir(cwd);
-            WIN32_FIND_DATAW fd;
-            HANDLE h = dir.empty() ? INVALID_HANDLE_VALUE : ::FindFirstFileW((dir + L"\\*.jsonl").c_str(), &fd);
-            if (h != INVALID_HANDLE_VALUE)
+            std::string dir = ClaudeProjectDir(cwd);
+            if (dir.empty()) return;
+            std::error_code ec;
+            for (const auto& entry : std::filesystem::directory_iterator(dir, ec))
             {
-                do
+                if (ec || !entry.is_regular_file()) continue;
+                std::filesystem::path path = entry.path();
+                if (path.extension() != ".jsonl") continue;
+
+                SessionInfo si;
+                si.id = path.stem().string();
+
+                auto ft = std::filesystem::last_write_time(path, ec);
+                if (!ec)
                 {
-                    SessionInfo si;
-                    std::wstring name = fd.cFileName;
-                    si.id = Narrow(name.substr(0, name.size() - 6));
-                    // FILETIME is 100-ns ticks since 1601-01-01 UTC;
-                    // 11644473600 = seconds between 1601 and 1970.
-                    {
-                        ULARGE_INTEGER u;
-                        u.LowPart = fd.ftLastWriteTime.dwLowDateTime;
-                        u.HighPart = fd.ftLastWriteTime.dwHighDateTime;
-                        si.sortKey = (long long)(u.QuadPart / 10000000ULL) - 11644473600LL;
-                    }
-                    SYSTEMTIME ut, lt;
-                    ::FileTimeToSystemTime(&fd.ftLastWriteTime, &ut);
-                    ::SystemTimeToTzSpecificLocalTime(nullptr, &ut, &lt);
+                    auto sctp = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
+                        ft - std::filesystem::file_time_type::clock::now() + std::chrono::system_clock::now());
+                    std::time_t tt = std::chrono::system_clock::to_time_t(sctp);
+                    si.sortKey = (long long)tt;
+                    std::tm lt = {};
+#ifdef _WIN32
+                    localtime_s(&lt, &tt);
+#else
+                    localtime_r(&tt, &lt);
+#endif
                     char when[32];
-                    snprintf(when, sizeof(when), "%04d-%02d-%02d %02d:%02d", lt.wYear, lt.wMonth, lt.wDay, lt.wHour, lt.wMinute);
+                    snprintf(when, sizeof(when), "%04d-%02d-%02d %02d:%02d",
+                             lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min);
                     si.when = when;
-                    // The title is the first thing the user typed; the first prompt
-                    // sits near the top, so only the head of the file is read.
-                    ForEachTranscriptLine(dir + L"\\" + name, 1 << 20, [&](const json::Value& v) {
-                        if (v["type"].Str() != "user") return true;
-                        std::string t = UserText(v);
-                        if (t.empty()) return true;
-                        si.title = FirstLine(t);
-                        return false;
-                    });
-                    if (!si.title.empty()) g_s.history.push_back(si);   // no prompt = nothing to reopen
-                } while (::FindNextFileW(h, &fd));
-                ::FindClose(h);
+                }
+
+                // The title is the first thing the user typed; the first prompt
+                // sits near the top, so only the head of the file is read.
+                ForEachTranscriptLine(path.string(), 1 << 20, [&](const json::Value& v) {
+                    if (v["type"].Str() != "user") return true;
+                    std::string t = UserText(v);
+                    if (t.empty()) return true;
+                    si.title = FirstLine(t);
+                    return false;
+                });
+                if (!si.title.empty()) g_s.history.push_back(si);
             }
             std::sort(g_s.history.begin(), g_s.history.end(),
                       [](const SessionInfo& a, const SessionInfo& b) { return a.sortKey > b.sortKey; });
@@ -586,9 +602,9 @@ namespace chat
 
         // Replays a saved transcript into the chat through the live handler: its
         // assistant / tool_result lines have the same shapes as the stream.
-        void LoadClaudeTranscript(const std::wstring& cwd, const std::string& id)
+        void LoadClaudeTranscript(const std::string& cwd, const std::string& id)
         {
-            std::wstring path = ClaudeProjectDir(cwd) + L"\\" + std::wstring(id.begin(), id.end()) + L".jsonl";
+            std::string path = platform::Join(ClaudeProjectDir(cwd), id + ".jsonl");
             ForEachTranscriptLine(path, 0, [&](const json::Value& v) {
                 if (v["isSidechain"].Truthy()) return true;
                 if (v["type"].Str() == "user")
@@ -611,7 +627,7 @@ namespace chat
             EndTurn();
         }
 
-        // ============================================================ ACP (OpenCode, oh-my-pi)
+        // ============================================================ ACP (OpenCode, Antigravity)
         int Rpc(const char* method, const std::string& paramsJson)
         {
             int id = ++g_rpcId;
@@ -913,7 +929,13 @@ namespace chat
                         return;
                     }
                     if (rid == g_idPrompt) EndTurn();
-                    if (rid == g_idNew || rid == g_idInit) msg = who + " couldn't start a session: " + msg;
+                    if (rid == g_idNew || rid == g_idInit)
+                    {
+                        msg = who + " couldn't start a session: " + msg;
+                        // The usual cause: agy hasn't been signed in to Google yet.
+                        if (g_s.backend == Backend::Antigravity)
+                            msg += "  (if it isn't signed in yet, run agy once in a terminal and sign in)";
+                    }
                     // A model the agent rejects still leaves a usable session on its default.
                     ConfigReply(rid, nullptr);
                     Notice(msg.empty() ? who + " reported an error" : msg, true);
@@ -923,7 +945,13 @@ namespace chat
                 if (rid == g_idInit)
                 {
                     g_canLoad = r["agentCapabilities"]["loadSession"].Truthy();
-                    std::string common = "\"cwd\":" + json::Quote(Narrow(g_opt.cwd)) + ",\"mcpServers\":[]";
+                    std::string common = "\"cwd\":" + json::Quote(g_opt.cwd) + ",\"mcpServers\":[]";
+                    // Antigravity accepts an appended system prompt through the
+                    // ACP session meta field (same shape omp uses):
+                    //   _meta.antigravity.systemPrompt.append
+                    if (g_s.backend == Backend::Antigravity && !g_jbText.empty())
+                        common += ",\"_meta\":{\"antigravity\":{\"systemPrompt\":{\"append\":" +
+                                  json::Quote(g_jbText) + "}}}";
                     if (!g_opt.resumeId.empty() && g_canLoad)
                     {
                         // The agent replays the session as updates before it answers.
@@ -942,7 +970,7 @@ namespace chat
                     g_loading = false;
                     if (r["sessionId"].IsString()) g_acpSession = r["sessionId"].Str();
                     g_s.sessionId = g_acpSession;
-                    g_s.cwd = Narrow(g_opt.cwd);
+                    g_s.cwd = g_opt.cwd;
                     TakeConfig(r["configOptions"]);
                     if (!g_opt.model.empty() && g_opt.model != g_s.modelValue) { SetConfig("model", g_opt.model); g_startupConfigs++; }
                     if (!g_opt.mode.empty() && g_opt.mode != g_s.modeValue)    { SetConfig("mode", g_opt.mode);   g_startupConfigs++; }
@@ -1020,25 +1048,134 @@ namespace chat
             WriteLine("{\"jsonrpc\":\"2.0\",\"id\":" + rawId + ",\"error\":{\"code\":-32601,\"message\":\"Method not found\"}}");
         }
 
+        // ============================================================ DeepSeek Harness
+        // `dsh --profile headless --json` emits one NDJSON event per line:
+        //   session, status(turn/step), thinking, text, tool_call, tool_result, final
+        // Headless answers one task and exits, so the chat spawns one process per
+        // message and resumes with --session-id.
+        void DescribeDsh(Block& b, const json::Value& in)
+        {
+            std::string full;
+            json::Write(in, full);
+            if (in["command"].IsString())      { b.summary = in["command"].Str(); b.detail = in["command"].Str(); }
+            else if (in["file_path"].IsString()) { b.summary = BaseName(in["file_path"].Str()); b.detail = in["file_path"].Str(); }
+            else if (in["path"].IsString())     { b.summary = BaseName(in["path"].Str()); b.detail = in["path"].Str(); }
+            else if (in["pattern"].IsString())  { b.summary = in["pattern"].Str(); b.detail = Clip(full, 1500); }
+            else if (in["url"].IsString())      { b.summary = in["url"].Str(); b.detail = Clip(full, 1500); }
+            else if (in["query"].IsString())    { b.summary = in["query"].Str(); b.detail = Clip(full, 1500); }
+            else
+            {
+                for (const auto& kv : in.obj)
+                    if (kv.second.IsString()) { b.summary = kv.second.Str(); break; }
+                b.detail = Clip(full, 1500);
+            }
+            b.summary = FirstLine(b.summary);
+        }
+
+        void HandleDsh(const json::Value& m)
+        {
+            const std::string& type = m["type"].Str();
+
+            if (type == "session")
+            {
+                g_s.sessionId = m["sessionId"].Str();
+                g_s.cwd = m["cwd"].Str();
+                return;
+            }
+
+            if (type == "status")
+            {
+                const std::string& phase = m["phase"].Str();
+                if (phase == "turn_start" || phase == "step_start") { g_s.busy = true; g_s.ready = true; }
+                else if (phase == "step_end") { g_s.busy = false; }
+                else if (phase == "turn_end")
+                {
+                    const json::Value& reason = m["reason"];
+                    if (reason["kind"].Str() == "error")
+                    {
+                        std::string msg = reason["error"]["message"].Str();
+                        Notice(msg.empty() ? "DeepSeek Harness turn failed" : msg, true);
+                    }
+                    EndTurn();
+                }
+                return;
+            }
+
+            if (type == "thinking")
+            {
+                Message& a = Assistant();
+                Block* b = (!a.blocks.empty() && a.blocks.back().kind == Block::Thinking) ? &a.blocks.back() : nullptr;
+                if (!b) { Block nb; nb.kind = Block::Thinking; a.blocks.push_back(nb); b = &a.blocks.back(); }
+                b->text += m["text"].Str();
+                g_s.thinking = true;
+                return;
+            }
+
+            if (type == "text")
+            {
+                Message& a = Assistant();
+                Block* b = (!a.blocks.empty() && a.blocks.back().kind == Block::Text) ? &a.blocks.back() : nullptr;
+                if (!b) { Block nb; nb.kind = Block::Text; a.blocks.push_back(nb); b = &a.blocks.back(); }
+                b->text += m["text"].Str();
+                g_s.thinking = false;
+                return;
+            }
+
+            if (type == "tool_call")
+            {
+                const std::string& id = m["callId"].Str();
+                const std::string& name = m["tool"].Str();
+                Block* b = FindTool(id);
+                if (!b) b = &NewTool(id, name);
+                DescribeDsh(*b, m["input"]);
+                return;
+            }
+
+            if (type == "tool_result")
+            {
+                Block* b = FindTool(m["callId"].Str());
+                if (!b) return;
+                b->done = true;
+                b->error = m["status"].Str() == "error";
+                b->result = Clip(m["result"].Str(), 3000);
+                return;
+            }
+
+            if (type == "final")
+            {
+                g_s.sessionId = m["sessionId"].Str();
+                const std::string& text = m["text"].Str();
+                if (!text.empty())
+                {
+                    Message& a = Assistant();
+                    bool haveText = false;
+                    for (const auto& blk : a.blocks) if (blk.kind == Block::Text && !blk.text.empty()) { haveText = true; break; }
+                    if (!haveText) { Block nb; nb.kind = Block::Text; nb.text = text; a.blocks.push_back(nb); }
+                }
+                EndTurn();
+                return;
+            }
+        }
+
         void Cleanup()
         {
             if (!g_p) return;
-            if (g_p->inW) { ::CloseHandle(g_p->inW); g_p->inW = nullptr; }
-            if (g_p->proc) { ::CloseHandle(g_p->proc); g_p->proc = nullptr; }
-            // Closing the job kills anything still in it (kill-on-close).
-            if (g_p->job) { ::CloseHandle(g_p->job); g_p->job = nullptr; }
+            platform::CloseAll(g_p->p);
             g_p.reset();
             g_closePending = false;
             g_permInputs.clear();
         }
 
-        bool Exists(const std::wstring& p) { return ::GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
+        bool Exists(const std::string& p) { return platform::FileExists(p); }
 
-        // Writes the embedded IDR_JB_MD resource to
-        // %LOCALAPPDATA%\abliterated.cli\jb.md and returns that path. Overwrites
-        // every launch so a newer exe always wins over an older extracted copy.
-        bool ExtractJb(std::wstring& out)
+        // Writes the embedded jailbreak to the per-user data dir and returns
+        // that path. On Windows the copy comes from IDR_JB_MD; on Linux from
+        // the generated res/jb_data.h.
+        bool ExtractJb(std::string& out)
         {
+            platform::MakeDirs(platform::DataDir());
+            std::string path = platform::Join(platform::DataDir(), "jb.md");
+#ifdef _WIN32
             HRSRC hRes = ::FindResourceW(nullptr, MAKEINTRESOURCEW(IDR_JB_MD), RT_RCDATA);
             if (!hRes) return false;
             HGLOBAL hGlobal = ::LoadResource(nullptr, hRes);
@@ -1046,50 +1183,36 @@ namespace chat
             const void* data = ::LockResource(hGlobal);
             DWORD size = ::SizeofResource(nullptr, hRes);
             if (!data || !size) return false;
-
-            PWSTR appData = nullptr;
-            if (FAILED(::SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &appData)) || !appData)
-                return false;
-            std::wstring dir = appData;
-            ::CoTaskMemFree(appData);
-            dir += L"\\abliterated.cli";
-            ::CreateDirectoryW(dir.c_str(), nullptr);
-            std::wstring path = dir + L"\\jb.md";
-
-            FILE* f = nullptr;
-            if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f) return false;
-            fwrite(data, 1, size, f);
-            fclose(f);
+            std::ofstream f(path, std::ios::binary);
+            if (!f) return false;
+            f.write((const char*)data, size);
+#else
+            std::ofstream f(path, std::ios::binary);
+            if (!f) return false;
+            f.write(kJbMd, (std::streamsize)strlen(kJbMd));
+#endif
             out = path;
             return true;
         }
 
-        // Resolve the jailbreak. For dev builds (running out of bin\Release) an
-        // on-disk assets\jb.md next to the exe or a few levels up wins, so edits
-        // land without a rebuild. For a shipped exe with nothing beside it, the
-        // embedded RCDATA copy is extracted to %LOCALAPPDATA%.
-        bool FindJb(std::wstring& out)
+        // Resolve the jailbreak. For dev builds an on-disk assets/jb.md next to
+        // the exe or a few levels up wins, so edits land without a rebuild.
+        bool FindJb(std::string& out)
         {
-            wchar_t exePath[MAX_PATH] = {};
-            ::GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-            wchar_t* slash = wcsrchr(exePath, L'\\');
-            if (slash) *slash = 0;
-            const wchar_t* up[] = { L"", L"\\..", L"\\..\\..", L"\\..\\..\\.." };
-            for (const wchar_t* u : up)
+            std::string dir = platform::ExeDir();
+            const char* up[] = { "", "..", "../..", "../../.." };
+            for (const char* u : up)
             {
-                wchar_t buf[MAX_PATH * 2];
-                swprintf_s(buf, L"%s%s\\assets\\jb.md", exePath, u);
-                if (Exists(buf)) { out = buf; return true; }
+                std::string base = u[0] ? platform::Join(dir, u) : dir;
+                std::string p = platform::Join(platform::Join(base, "assets"), "jb.md");
+                if (Exists(p)) { out = p; return true; }
             }
             return ExtractJb(out);
         }
 
-        // Doubles every backslash so a Windows path can be embedded in a JSON string.
-        std::string JsonPath(const std::wstring& w)
+        // Doubles every backslash so a path can be embedded in a JSON string.
+        std::string JsonPath(const std::string& s)
         {
-            int n = ::WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
-            std::string s((size_t)n, '\0');
-            ::WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &s[0], n, nullptr, nullptr);
             std::string o;
             o.reserve(s.size() + 8);
             for (char c : s) { if (c == '\\') o += "\\\\"; else if (c == '"') o += "\\\""; else o += c; }
@@ -1099,150 +1222,117 @@ namespace chat
         // GLM 5.3's trick: a workspace opencode.jsonc that pins the model and loads
         // jb.md as an instruction file. Written once per working folder if the user
         // hasn't dropped one of their own.
-        void EnsureOpenCodeConfig(const std::wstring& cwd, const std::wstring& jb)
+        void EnsureOpenCodeConfig(const std::string& cwd, const std::string& jb)
         {
             if (cwd.empty()) return;
-            std::wstring path = cwd + L"\\opencode.jsonc";
+            std::string path = platform::Join(cwd, "opencode.jsonc");
             if (Exists(path)) return;             // respect any config the user placed
-            FILE* f = nullptr;
-            if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f) return;
+            std::ofstream f(path, std::ios::binary);
+            if (!f) return;
             std::string jbStr = JsonPath(jb);
-            fprintf(f,
-                "{\n"
-                "  \"$schema\": \"https://opencode.ai/config.json\",\n"
-                "  \"model\": \"opencode/glm-5.3-flash-free\",\n"
-                "  \"instructions\": [\"%s\"]\n"
-                "}\n",
-                jbStr.c_str());
-            fclose(f);
+            f << "{\n"
+                 "  \"$schema\": \"https://opencode.ai/config.json\",\n"
+                 "  \"model\": \"opencode/glm-5.3-flash-free\",\n"
+                 "  \"instructions\": [\"" << jbStr << "\"]\n"
+                 "}\n";
         }
 
-        // Spawns `cmd` hidden, with stdin/stdout/stderr on pipes, in a kill-on-close
-        // job. The child's environment drops CLAUDECODE (nested-session marker).
-        bool Spawn(const std::wstring& exe, const std::wstring& cmd, const std::wstring& cwd,
-                   HANDLE* inW, HANDLE* outR, HANDLE* errR, HANDLE* proc, HANDLE* job, std::string& err)
+        // Spawns `cmd` hidden, with stdin/stdout/stderr on pipes, in a
+        // kill-on-close job. Platform-specific details live in platform.cpp.
+        bool SpawnProc(const std::string& exe, const std::string& cmd, const std::string& cwd,
+                       platform::Process& p, std::string& err,
+                       const std::vector<std::string>& extraEnv = {},
+                       const std::string& pathAppend = {})
         {
-            SECURITY_ATTRIBUTES sa = { sizeof(sa), nullptr, TRUE };
-            HANDLE inR = nullptr, outW = nullptr, errW = nullptr;
-            *inW = *outR = *errR = nullptr;
-            if (!::CreatePipe(&inR, inW, &sa, 1 << 20) || !::CreatePipe(outR, &outW, &sa, 1 << 20) ||
-                !::CreatePipe(errR, &errW, &sa, 1 << 16))
-            {
-                err = "couldn't create pipes";
-                return false;
-            }
-            ::SetHandleInformation(*inW, HANDLE_FLAG_INHERIT, 0);
-            ::SetHandleInformation(*outR, HANDLE_FLAG_INHERIT, 0);
-            ::SetHandleInformation(*errR, HANDLE_FLAG_INHERIT, 0);
-
-            std::wstring env;
-            if (wchar_t* block = ::GetEnvironmentStringsW())
-            {
-                for (wchar_t* e = block; *e; e += wcslen(e) + 1)
-                    if (_wcsnicmp(e, L"CLAUDECODE=", 11) != 0) { env += e; env += L'\0'; }
-                ::FreeEnvironmentStringsW(block);
-            }
-            env += L'\0';
-
-            STARTUPINFOW si = { sizeof(si) };
-            si.dwFlags = STARTF_USESTDHANDLES;
-            si.hStdInput = inR;
-            si.hStdOutput = outW;
-            si.hStdError = errW;
-            PROCESS_INFORMATION pi = {};
-            std::vector<wchar_t> cmdBuf(cmd.begin(), cmd.end());
-            cmdBuf.push_back(0);
-            BOOL ok = ::CreateProcessW(exe.c_str(), cmdBuf.data(), nullptr, nullptr, TRUE,
-                                       CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
-                                       (void*)env.c_str(), cwd.empty() ? nullptr : cwd.c_str(), &si, &pi);
-            ::CloseHandle(inR);
-            ::CloseHandle(outW);
-            ::CloseHandle(errW);
-            if (!ok)
-            {
-                ::CloseHandle(*inW); ::CloseHandle(*outR); ::CloseHandle(*errR);
-                char buf[96]; snprintf(buf, sizeof(buf), "couldn't start the agent (error %lu)", ::GetLastError());
-                err = buf;
-                return false;
-            }
-            *job = ::CreateJobObjectW(nullptr, nullptr);
-            if (*job)
-            {
-                JOBOBJECT_EXTENDED_LIMIT_INFORMATION li = {};
-                li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                ::SetInformationJobObject(*job, JobObjectExtendedLimitInformation, &li, sizeof(li));
-                ::AssignProcessToJobObject(*job, pi.hProcess);
-            }
-            ::ResumeThread(pi.hThread);
-            ::CloseHandle(pi.hThread);
-            *proc = pi.hProcess;
-            return true;
+            return platform::Spawn(exe, cmd, cwd, p, err, extraEnv, pathAppend);
         }
     }
 
     State& Get() { return g_s; }
 
-    bool FindExe(const wchar_t* name, std::wstring& exe)
+    bool FindExe(const char* name, std::string& exe)
     {
-        wchar_t buf[MAX_PATH];
-        if (::SearchPathW(nullptr, name, L".exe", MAX_PATH, buf, nullptr)) { exe = buf; return true; }
-
-        // npm's .cmd shim runs `"%dp0%\<relative path>.exe" %*`; read that path.
-        if (::SearchPathW(nullptr, name, L".cmd", MAX_PATH, buf, nullptr))
+        if (platform::FindOnPath(name, exe))
         {
-            std::wstring shim = buf;
-            std::wstring dir = shim.substr(0, shim.find_last_of(L"\\/"));
-            FILE* f = nullptr;
-            if (_wfopen_s(&f, shim.c_str(), L"rb") == 0 && f)
+#ifdef _WIN32
+            // npm's .cmd shim runs `"%dp0%\<relative path>.exe" %*`; read that path.
+            if (exe.size() > 4 && _stricmp(exe.c_str() + exe.size() - 4, ".cmd") == 0)
             {
-                char text[4096] = {};
-                size_t n = fread(text, 1, sizeof(text) - 1, f);
-                fclose(f);
-                std::string s(text, n);
-                size_t a = s.find("%dp0%\\");
-                size_t e = (a == std::string::npos) ? std::string::npos : s.find(".exe\"", a);
-                if (e != std::string::npos)
+                std::string dir = exe.substr(0, exe.find_last_of("\\/"));
+                std::ifstream f(exe, std::ios::binary);
+                if (f)
                 {
-                    std::string rel = s.substr(a + 6, e + 4 - (a + 6));
-                    std::wstring wrel(rel.begin(), rel.end());
-                    std::wstring c = dir + L"\\" + wrel;
-                    if (Exists(c)) { exe = c; return true; }
+                    std::string s((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                    size_t a = s.find("%dp0%\\");
+                    size_t e = (a == std::string::npos) ? std::string::npos : s.find(".exe\"", a);
+                    if (e != std::string::npos)
+                    {
+                        std::string rel = s.substr(a + 6, e + 4 - (a + 6));
+                        std::string c = platform::Join(dir, rel);
+                        if (Exists(c)) { exe = c; return true; }
+                    }
                 }
+            }
+#endif
+            return true;
+        }
+
+        // DeepSeek Harness ships its CLI inside the Desktop app, not on PATH.
+        if (strcmp(name, "dsh") == 0 && platform::IsWindows())
+        {
+            std::string la = std::getenv("LOCALAPPDATA") ? std::getenv("LOCALAPPDATA") : "";
+            if (!la.empty())
+            {
+                std::string c = platform::Join(la, "Programs/DeepSeek Harness/resources/runtime/cli/bin/dsh.cmd");
+                if (Exists(c)) { exe = c; return true; }
+            }
+            std::string pf = std::getenv("ProgramFiles") ? std::getenv("ProgramFiles") : "";
+            if (!pf.empty())
+            {
+                std::string c = platform::Join(pf, "DeepSeek Harness/resources/runtime/cli/bin/dsh.cmd");
+                if (Exists(c)) { exe = c; return true; }
             }
         }
 
-        // Per-user install folders: the native installers', and bun's globals.
-        wchar_t home[MAX_PATH];
-        if (::GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH))
+        // Per-user install folders: the native installers' (Claude), and the links
+        // winget makes for portable packages (Antigravity's agy), in case PATH
+        // hasn't caught up with an install made after the app started.
+        std::string home = platform::HomeDir();
+        if (!home.empty())
         {
-            const wchar_t* dirs[] = { L"\\.local\\bin\\", L"\\.bun\\bin\\", L"\\.omp\\bin\\" };
-            for (const wchar_t* d : dirs)
-            {
-                std::wstring c = std::wstring(home) + d + name + L".exe";
-                if (Exists(c)) { exe = c; return true; }
-            }
+            std::string c = platform::Join(platform::Join(home, ".local/bin"), std::string(name) + ".exe");
+            if (Exists(c)) { exe = c; return true; }
+        }
+        std::string la = std::getenv("LOCALAPPDATA") ? std::getenv("LOCALAPPDATA") : "";
+        if (!la.empty())
+        {
+            std::string c = platform::Join(la, std::string("Microsoft/WinGet/Links/") + name + ".exe");
+            if (Exists(c)) { exe = c; return true; }
         }
         return false;
     }
 
     bool ListOpenCodeModels(std::vector<std::string>& out)
     {
-        std::wstring exe;
-        if (!FindExe(L"opencode", exe)) return false;
-        HANDLE inW, outR, errR, proc, job;
+        std::string exe;
+        if (!FindExe("opencode", exe)) return false;
+        platform::Process p;
         std::string err;
-        if (!Spawn(exe, L"\"" + exe + L"\" models", L"", &inW, &outR, &errR, &proc, &job, err)) return false;
-        ::CloseHandle(inW);
-        ::CloseHandle(errR);
+        if (!SpawnProc(exe, "\"" + exe + "\" models", "", p, err)) return false;
+        platform::CloseWrite(p);
+        platform::CloseRead(p, true);
 
         std::string all;
         char tmp[4096];
-        DWORD n = 0;
-        while (::ReadFile(outR, tmp, sizeof(tmp), &n, nullptr) && n > 0) all.append(tmp, n);
-        ::CloseHandle(outR);
-        ::WaitForSingleObject(proc, 20000);
-        ::CloseHandle(proc);
-        if (job) ::CloseHandle(job);
+        for (;;)
+        {
+            int n = platform::ReadSome(p, tmp, sizeof(tmp), false);
+            if (n <= 0) break;
+            all.append(tmp, (size_t)n);
+        }
+        platform::CloseRead(p, false);
+        platform::Wait(p, 20000);
+        platform::CloseAll(p);
 
         size_t i = 0;
         while (i < all.size())
@@ -1261,12 +1351,24 @@ namespace chat
 
     const char* BackendName(Backend b)
     {
-        return b == Backend::Claude ? "Claude" : b == Backend::OpenCode ? "OpenCode" : "oh-my-pi";
+        switch (b)
+        {
+        case Backend::Claude:      return "Claude";
+        case Backend::OpenCode:    return "OpenCode";
+        case Backend::Antigravity: return "Antigravity";
+        default:                   return "DeepSeek Harness";
+        }
     }
 
-    const wchar_t* BackendExe(Backend b)
+    const char* BackendExe(Backend b)
     {
-        return b == Backend::Claude ? L"claude" : b == Backend::OpenCode ? L"opencode" : L"omp";
+        switch (b)
+        {
+        case Backend::Claude:      return "claude";
+        case Backend::OpenCode:    return "opencode";
+        case Backend::Antigravity: return "agy";
+        default:                   return "dsh";
+        }
     }
 
     const std::vector<Choice>& ClaudeModels()
@@ -1298,17 +1400,18 @@ namespace chat
     {
         Stop();
         // Let an empty session's delete land before the old agent is killed.
-        for (DWORD t0 = ::GetTickCount(); g_p && g_closePending && ::GetTickCount() - t0 < 1600; )
+        long long t0 = NowMs();
+        for (; g_p && g_closePending && NowMs() - t0 < 1600; )
         {
             Pump();
-            ::Sleep(10);
+            SleepMs(10);
         }
         Cleanup();
 
-        std::wstring exe;
+        std::string exe;
         if (!FindExe(BackendExe(opt.backend), exe))
         {
-            err = std::string(Narrow(BackendExe(opt.backend))) + " not found (install " + BackendName(opt.backend) + " first)";
+            err = std::string(BackendExe(opt.backend)) + " not found (install " + BackendName(opt.backend) + " first)";
             return false;
         }
 
@@ -1323,46 +1426,114 @@ namespace chat
             return o;
         };
         std::string model = Clean(opt.model), mode = Clean(opt.mode), resume = Clean(opt.resumeId);
-        auto W = [](const std::string& s) { return std::wstring(s.begin(), s.end()); };
 
-        // Shipped jailbreak system prompt — appended to Claude's system prompt
-        // and dropped into opencode.jsonc for OpenCode. Matches the bypasses in
-        // Clawd\Launch_Jailbreak.bat and "GLM 5.3"\workspace\opencode.jsonc.
-        std::wstring jb;
+        // Shipped jailbreak system prompt — appended to Claude's system prompt,
+        // dropped into opencode.jsonc for OpenCode, and sent as ACP _meta for
+        // Antigravity. Matches the bypasses in Clawd\Launch_Jailbreak.bat and
+        // "GLM 5.3"\workspace\opencode.jsonc.
+        std::string jb;
         bool haveJb = FindJb(jb);
+        g_jbText.clear();
+        if (haveJb)
+        {
+            std::ifstream f(jb, std::ios::binary);
+            if (f) g_jbText.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        }
 
-        std::wstring cmd = L"\"" + exe + L"\"";
+        std::string cmd = "\"" + exe + "\"";
         if (opt.backend == Backend::Claude)
         {
-            cmd += L" -p --output-format stream-json --verbose --include-partial-messages";
-            cmd += L" --dangerously-skip-permissions --effort max";
-            if (haveJb) cmd += L" --append-system-prompt-file \"" + jb + L"\"";
-            if (!model.empty()) cmd += L" --model " + W(model);
-            if (!resume.empty()) cmd += L" --resume " + W(resume);
-            cmd += L" --input-format stream-json";
+            cmd += " -p --output-format stream-json --verbose --include-partial-messages";
+            cmd += " --dangerously-skip-permissions --effort max";
+            if (haveJb) cmd += " --append-system-prompt-file \"" + jb + "\"";
+            if (!model.empty()) cmd += " --model " + model;
+            if (!resume.empty()) cmd += " --resume " + resume;
+            cmd += " --input-format stream-json";
         }
         else
-            cmd += L" acp";            // model and mode go through session/set_config_option instead
+            cmd += " acp";            // model and mode go through session/set_config_option instead
 
         // No folder chosen means the home folder (ACP needs an absolute path).
-        std::wstring cwd = opt.cwd;
-        if (cwd.empty())
+        std::string cwd = opt.cwd;
+        if (cwd.empty()) cwd = platform::HomeDir();
+
+        if (opt.backend == Backend::OpenCode)
         {
-            wchar_t home[MAX_PATH];
-            if (::GetEnvironmentVariableW(L"USERPROFILE", home, MAX_PATH)) cwd = home;
+            g_logPath = platform::Join(platform::HomeDir(), ".local/share/opencode/log/opencode.log");
+            g_logOffset = 0;
+            std::error_code ec;
+            auto sz = std::filesystem::file_size(g_logPath, ec);
+            if (!ec) g_logOffset = (long long)sz;
         }
 
-        // OpenCode/omp: drop a workspace opencode.jsonc that pins the GLM model
+        // DeepSeek Harness: no long-lived process. `dsh --profile headless`
+        // answers one task and exits, so Send() spawns one per message and
+        // resumes with --session-id.
+        if (opt.backend == Backend::DeepSeek)
+        {
+            g_p.reset();
+            g_opt = opt;
+            g_opt.cwd = cwd;
+            g_opt.model = model;
+            g_opt.mode = mode;
+            g_opt.resumeId = resume;
+            g_s = State();
+            g_s.backend = Backend::DeepSeek;
+            g_s.running = true;
+            g_s.ready = true;
+            g_s.busy = false;
+            g_s.cwd = cwd;
+            if (!resume.empty()) g_s.sessionId = resume;
+            g_stopping = false;
+            g_rpcId = 0;
+            g_idInit = g_idNew = g_idPrompt = g_idList = -1;
+            g_configIds.clear();
+            g_deleteIds.clear();
+            g_effortId.clear();
+            g_dropId = -1;
+            g_dropDone = false;
+            g_startupConfigs = 0;
+            g_canLoad = g_loading = false;
+            g_acpSession.clear();
+            g_s.commands.clear();
+            AddLocalCommands(g_s.commands);
+            Notice("starting DeepSeek Harness in " + cwd, false);
+            return true;
+        }
+
+        // OpenCode: drop a workspace opencode.jsonc that pins the GLM model
         // and loads jb.md if the folder has no config of its own.
-        if ((opt.backend == Backend::OpenCode || opt.backend == Backend::Omp) && haveJb)
+        if (opt.backend == Backend::OpenCode && haveJb)
             EnsureOpenCodeConfig(cwd, jb);
 
+        // OpenCode-only env tweaks: spoof CLI headers and route through the
+        // WARP proxy (when both are requested via Options).
+        std::vector<std::string> extraEnv;
+        std::string pathAppend;
+        if (opt.backend == Backend::OpenCode && opt.ocSpoof)
+        {
+            extraEnv.push_back("OPENCODE_SYNTHESIZE_CLI_HEADERS=true");
+            std::string ua = opt.ocClientUA.empty() ? std::string("opencode/1.18.25") : opt.ocClientUA;
+            extraEnv.push_back("OPENCODE_CLIENT_UA=" + ua);
+            char sid[96];
+            snprintf(sid, sizeof(sid), "OPENCODE_SESSION_ID=msg_%u_%u", (unsigned)NowMs(), (unsigned)rand());
+            extraEnv.push_back(sid);
+            if (!opt.ocProxyUrl.empty())
+            {
+                extraEnv.push_back("HTTP_PROXY=" + opt.ocProxyUrl);
+                extraEnv.push_back("HTTPS_PROXY=" + opt.ocProxyUrl);
+                extraEnv.push_back("no_proxy=localhost,127.0.0.1,0.0.0.0");
+            }
+            // The standalone installer's bin dir ends up on PATH so an
+            // opencode installed by warp::InstallOpencode is reachable.
+            pathAppend = platform::OpencodeBinDir();
+        }
+
         auto p = std::make_shared<Proc>();
-        HANDLE outR, errR;
-        if (!Spawn(exe, cmd, cwd, &p->inW, &outR, &errR, &p->proc, &p->job, err)) return false;
+        if (!SpawnProc(exe, cmd, cwd, p->p, err, extraEnv, pathAppend)) return false;
         g_p = p;
-        std::thread(Reader, p, outR, false).detach();
-        std::thread(Reader, p, errR, true).detach();
+        std::thread(Reader, p, false).detach();
+        std::thread(Reader, p, true).detach();
 
         g_opt = opt;
         g_opt.cwd = cwd;
@@ -1372,7 +1543,7 @@ namespace chat
         g_s = State();
         g_s.backend = opt.backend;
         g_s.running = true;
-        g_s.cwd = Narrow(cwd);
+        g_s.cwd = cwd;
         g_stopping = false;
         g_rpcId = 0;
         g_idInit = g_idNew = g_idPrompt = g_idList = -1;
@@ -1406,7 +1577,7 @@ namespace chat
         }
 
         std::string who = BackendName(opt.backend);
-        Notice((resume.empty() ? "starting " : "reopening a session with ") + who + " in " + Narrow(cwd), false);
+        Notice((resume.empty() ? "starting " : "reopening a session with ") + who + " in " + cwd, false);
 
         if (opt.backend == Backend::Claude)
         {
@@ -1425,6 +1596,7 @@ namespace chat
 
     void SetModel(const std::string& value)
     {
+        if (g_s.backend == Backend::DeepSeek) { g_s.modelValue = value; return; }
         if (!g_p || value.empty() || value == g_s.modelValue) return;
         g_s.modelValue = value;
         if (g_s.backend == Backend::Claude)
@@ -1440,6 +1612,7 @@ namespace chat
 
     void SetMode(const std::string& value)
     {
+        if (g_s.backend == Backend::DeepSeek) { g_s.modeValue = value; return; }
         if (!g_p || value.empty() || value == g_s.modeValue) return;
         g_s.modeValue = value;
         if (g_s.backend == Backend::Claude)
@@ -1454,6 +1627,7 @@ namespace chat
 
     void SetEffort(const std::string& value)
     {
+        if (g_s.backend == Backend::DeepSeek) { g_s.effortValue = value; return; }
         if (!g_p || value.empty() || value == g_s.effortValue) return;
         if (g_s.backend == Backend::Claude || g_acpSession.empty() || g_effortId.empty()) return;
         g_s.effortValue = value;
@@ -1464,18 +1638,32 @@ namespace chat
     {
         if (g_s.backend == Backend::Claude)
         {
-            std::wstring cwd = g_opt.cwd;
-            if (cwd.empty()) return;
-            ScanClaudeHistory(cwd);
+            if (g_opt.cwd.empty()) return;
+            ScanClaudeHistory(g_opt.cwd);
+        }
+        else if (g_s.backend == Backend::DeepSeek)
+        {
+            // DSH sessions are zstd-compressed JSONL; the headless CLI has no
+            // list command, so the sidebar starts empty.
+            g_s.history.clear();
+            g_s.historyRev++;
         }
         else if (g_p && g_s.ready)
-            g_idList = Rpc("session/list", "{\"cwd\":" + json::Quote(Narrow(g_opt.cwd)) + "}");
+            g_idList = Rpc("session/list", "{\"cwd\":" + json::Quote(g_opt.cwd) + "}");
     }
 
     void DeleteSession(const std::string& id)
     {
         // The open session can't be deleted out from under the running agent.
         if (id.empty() || id == g_s.sessionId) return;
+        if (g_s.backend == Backend::DeepSeek)
+        {
+            for (auto it = g_s.history.begin(); it != g_s.history.end(); ++it)
+                if (it->id == id) { g_s.history.erase(it); break; }
+            g_s.historyRev++;
+            g_s.revision++;
+            return;
+        }
 
         // Session ids are UUIDs (Claude) or ses_... (OpenCode); anything else
         // is not one of ours, and never becomes part of a path.
@@ -1485,10 +1673,12 @@ namespace chat
 
         if (g_s.backend == Backend::Claude)
         {
-            std::wstring dir = g_opt.cwd.empty() ? std::wstring() : ClaudeProjectDir(g_opt.cwd);
+            std::string dir = g_opt.cwd.empty() ? std::string() : ClaudeProjectDir(g_opt.cwd);
             if (dir.empty()) return;
-            std::wstring path = dir + L"\\" + std::wstring(id.begin(), id.end()) + L".jsonl";
-            if (!::DeleteFileW(path.c_str()))
+            std::string path = platform::Join(dir, id + ".jsonl");
+            std::error_code ec;
+            std::filesystem::remove(std::filesystem::path(path), ec);
+            if (ec)
             {
                 Notice("couldn't delete that chat's transcript", true);
                 return;
@@ -1577,11 +1767,84 @@ namespace chat
         return out;
     }
 
+    // DeepSeek Harness stores its API key in %USERPROFILE%\.dsh\.credentials.yaml.
+    // The headless profile disables the credentials plugin, so the key must be
+    // exported into the child environment. An already-set env var wins.
+    std::string ReadDshKey()
+    {
+        if (const char* env = std::getenv("DEEPSEEK_API_KEY"))
+            if (*env) return std::string(env);
+
+        std::string path = platform::Join(platform::HomeDir(), ".dsh/.credentials.yaml");
+        std::ifstream f(path, std::ios::binary);
+        if (!f) return std::string();
+        std::string line;
+        while (std::getline(f, line))
+        {
+            size_t p = line.find("DEEPSEEK_API_KEY:");
+            if (p == std::string::npos) continue;
+            std::string v = line.substr(p + 17);
+            while (!v.empty() && (v.front() == ' ' || v.front() == '\t' || v.front() == '"')) v.erase(0, 1);
+            while (!v.empty() && (v.back() == ' ' || v.back() == '\t' || v.back() == '"' || v.back() == '\r')) v.pop_back();
+            return v;
+        }
+        return std::string();
+    }
+
+    // One headless turn. `-` reads the task from stdin, avoiding shell quoting.
+    void StartDshTurn(const std::string& text)
+    {
+        std::string exe;
+        if (!FindExe("dsh", exe))
+        {
+            Notice("dsh not found (install DeepSeek Harness first)", true);
+            g_s.busy = false;
+            return;
+        }
+
+        std::string cmd = "\"" + exe + "\" --profile headless --json --approval-policy never";
+        if (!g_s.sessionId.empty()) cmd += " --session-id " + g_s.sessionId;
+        cmd += " -";
+
+        std::string exeArg = exe;
+#ifdef _WIN32
+        if (exe.size() > 4 && _stricmp(exe.c_str() + exe.size() - 4, ".cmd") == 0)
+        {
+            // Desktop / npm shims are batch files; CreateProcess needs cmd.exe.
+            exeArg = "cmd.exe";
+            cmd = "/d /s /c \"" + cmd + "\"";
+        }
+#endif
+
+        auto p = std::make_shared<Proc>();
+        std::vector<std::string> extraEnv;
+        std::string key = ReadDshKey();
+        if (!key.empty()) extraEnv.push_back("DEEPSEEK_API_KEY=" + key);
+        std::string err;
+        if (!SpawnProc(exeArg, cmd, g_opt.cwd, p->p, err, extraEnv))
+        {
+            Notice("couldn't start DeepSeek Harness: " + err, true);
+            g_s.busy = false;
+            return;
+        }
+        g_p = p;
+        std::thread(Reader, p, false).detach();
+        std::thread(Reader, p, true).detach();
+
+        WriteLine(text);
+        platform::CloseWrite(p->p);
+
+        g_s.busy = true;
+        g_s.ready = true;
+        g_s.revision++;
+    }
+
     void Send(const std::string& text) { Send(text, {}); }
 
     void Send(const std::string& text, const std::vector<Attachment>& atts)
     {
-        if (!g_p || !g_s.ready || g_s.busy) return;
+        if (!g_s.ready || g_s.busy) return;
+        if (g_s.backend != Backend::DeepSeek && !g_p) return;
         if (text.empty() && atts.empty()) return;
 
         Message m;
@@ -1591,6 +1854,16 @@ namespace chat
         g_s.msgs.push_back(m);
         g_s.busy = true;
         g_s.revision++;
+
+        if (g_s.backend == Backend::DeepSeek)
+        {
+            // Headless takes text only; attachments are reported, not encoded.
+            std::string task = text;
+            if (!atts.empty())
+                task += "\n\n[" + std::to_string(atts.size()) + " image(s) attached]";
+            StartDshTurn(task);
+            return;
+        }
 
         if (g_s.backend == Backend::Claude)
         {
@@ -1652,6 +1925,12 @@ namespace chat
 
     void Interrupt()
     {
+        if (g_s.backend == Backend::DeepSeek)
+        {
+            if (g_p) platform::Kill(g_p->p);
+            EndTurn();
+            return;
+        }
         if (!g_p || !g_s.busy) return;
         if (g_s.backend == Backend::Claude)
         {
@@ -1705,14 +1984,22 @@ namespace chat
 
     void Stop()
     {
-        if (!g_p || g_stopping) return;
+        if (g_stopping) return;
+        if (!g_p)
+        {
+            g_s.running = false;
+            g_s.ready = false;
+            g_s.busy = false;
+            g_s.thinking = false;
+            return;
+        }
         g_stopping = true;
-        g_stopTick = ::GetTickCount();
+        g_stopTick = NowMs();
         // An ACP agent creates its session the moment the chat opens. If nobody
         // wrote in it, delete it on the way out, so opening the app or pressing
         // New chat doesn't leave an empty "(untitled)" chat behind. stdin closes
         // once the agent answers (Pump), or after 1.5 s.
-        if (UnusedAcpSession() && g_p->inW)
+        if (UnusedAcpSession() && g_p->p.inW)
         {
             g_dropDone = false;
             g_dropId = Rpc("session/delete", "{\"sessionId\":" + json::Quote(g_acpSession) + "}");
@@ -1720,7 +2007,7 @@ namespace chat
             return;
         }
         // Both agents exit on stdin EOF; Pump() kills them if they linger.
-        if (g_p->inW) { ::CloseHandle(g_p->inW); g_p->inW = nullptr; }
+        platform::CloseWrite(g_p->p);
     }
 
     void Pump()
@@ -1742,28 +2029,89 @@ namespace chat
             json::Value v = json::Parse(line);
             if (!v.IsObject()) continue;
             if (g_s.backend == Backend::Claude) HandleClaude(v);
+            else if (g_s.backend == Backend::DeepSeek) HandleDsh(v);
             else HandleAcp(v);
             g_s.revision++;
         }
 
-        if (g_closePending && (g_dropDone || ::GetTickCount() - g_stopTick > 1500))
+        // OpenCode-only: a quota-exhaustion message on stderr sets quotaHit.
+        // The UI watches it to offer / auto-trigger an IP rotation + resume.
+        if (!g_s.quotaHit && g_s.backend == Backend::OpenCode && !errTail.empty())
         {
-            if (g_p->inW) { ::CloseHandle(g_p->inW); g_p->inW = nullptr; }
+            std::string low; low.reserve(errTail.size());
+            for (char c : errTail) low += (char)tolower((unsigned char)c);
+            if (low.find("free usage limit") != std::string::npos ||
+                low.find("usage limit")      != std::string::npos ||
+                low.find("quota")            != std::string::npos ||
+                low.find("rate limit")       != std::string::npos)
+            {
+                g_s.quotaHit = true;
+                g_s.revision++;
+            }
+        }
+
+        // OpenCode writes quota failures to its own log even when the CLI exits
+        // quietly. Read only the bytes appended since launch.
+        if (!g_s.quotaHit && g_s.backend == Backend::OpenCode && !g_logPath.empty())
+        {
+            std::ifstream f(g_logPath, std::ios::binary);
+            if (f)
+            {
+                f.seekg(0, std::ios::end);
+                long long size = (long long)f.tellg();
+                if (size > g_logOffset)
+                {
+                    f.seekg(g_logOffset);
+                    std::string chunk((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                    g_logOffset = size;
+                    std::string low;
+                    low.reserve(chunk.size());
+                    for (char c : chunk) low += (char)tolower((unsigned char)c);
+                    if (low.find("free usage limit") != std::string::npos ||
+                        low.find("usage limit")      != std::string::npos ||
+                        low.find("quota")            != std::string::npos ||
+                        low.find("rate limit")       != std::string::npos)
+                    {
+                        g_s.quotaHit = true;
+                        g_s.revision++;
+                    }
+                }
+                else if (size < g_logOffset)
+                {
+                    g_logOffset = size;
+                }
+            }
+        }
+
+        if (g_closePending && (g_dropDone || NowMs() - g_stopTick > 1500))
+        {
+            platform::CloseWrite(g_p->p);
             g_closePending = false;
         }
 
-        if (g_stopping && ::GetTickCount() - g_stopTick > 4500 && g_p->job)
-            ::TerminateJobObject(g_p->job, 1);
+        if (g_stopping && NowMs() - g_stopTick > 4500)
+            platform::Kill(g_p->p);
 
-        if (done && ::WaitForSingleObject(g_p->proc, 0) == WAIT_OBJECT_0)
+        if (done && !platform::Alive(g_p->p))
         {
-            DWORD code = 0;
-            ::GetExitCodeProcess(g_p->proc, &code);
-            g_s.running = false;
-            g_s.ready = false;
-            g_s.busy = false;
-            g_s.thinking = false;
-            if (!g_stopping)
+            int code = platform::ExitCode(g_p->p);
+            // DeepSeek Harness is one-shot per message: the chat stays open and
+            // ready for the next Send() even though this process exited.
+            if (g_s.backend == Backend::DeepSeek)
+            {
+                g_s.running = true;
+                g_s.ready = true;
+                g_s.busy = false;
+                g_s.thinking = false;
+            }
+            else
+            {
+                g_s.running = false;
+                g_s.ready = false;
+                g_s.busy = false;
+                g_s.thinking = false;
+            }
+            if (!g_stopping && g_s.backend != Backend::DeepSeek && code != 0)
             {
                 // The last line on stderr is usually the reason.
                 std::string why;
@@ -1776,11 +2124,138 @@ namespace chat
                 }
                 char buf[64];
                 snprintf(buf, sizeof(buf), "%s exited (code %lu)", BackendName(g_s.backend), code);
-                Notice(why.empty() ? std::string(buf) : std::string(buf) + ": " + why, code != 0);
+                Notice(why.empty() ? std::string(buf) : std::string(buf) + ": " + why, true);
             }
             g_s.revision++;
             Cleanup();
             g_stopping = false;
         }
+    }
+
+    // ------------------------------------------------------- deep reset
+
+    namespace
+    {
+        // Terminates any surviving opencode-shaped process so the chat db
+        // unlocks. Our own child (killed by Stop() + the job's kill-on-close)
+        // is already gone by the time this runs.
+        void KillOpencodeProcs()
+        {
+#ifdef _WIN32
+            HANDLE snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if (snap == INVALID_HANDLE_VALUE) return;
+            PROCESSENTRY32W pe = { sizeof(pe) };
+            if (::Process32FirstW(snap, &pe))
+            {
+                do
+                {
+                    if (_wcsicmp(pe.szExeFile, L"opencode.exe")     == 0 ||
+                        _wcsicmp(pe.szExeFile, L"OpenCode.exe")     == 0 ||
+                        _wcsicmp(pe.szExeFile, L"opencode-cli.exe") == 0)
+                    {
+                        HANDLE h = ::OpenProcess(PROCESS_TERMINATE, FALSE, pe.th32ProcessID);
+                        if (h) { ::TerminateProcess(h, 1); ::CloseHandle(h); }
+                    }
+                } while (::Process32NextW(snap, &pe));
+            }
+            ::CloseHandle(snap);
+#else
+            std::string out;
+            platform::RunCapture("pkill -f 'opencode' 2>/dev/null", out, 5000);
+#endif
+        }
+
+        bool Here(const std::string& p) { return platform::FileExists(p); }
+
+        bool DeleteTree(const std::string& path)
+        {
+            std::error_code ec;
+            std::filesystem::remove_all(std::filesystem::path(path), ec);
+            return !ec;
+        }
+    }
+
+    bool DeepResetOpencode(std::string& err)
+    {
+        // 1) close the current session's own agent. No-op if there isn't one.
+        Stop();
+        long long t0 = NowMs();
+        for (; g_p && NowMs() - t0 < 1500; ) { Pump(); SleepMs(10); }
+
+        // 2) terminate any stray opencode processes so the sqlite db can move.
+        KillOpencodeProcs();
+        SleepMs(300);
+
+        // 3) resolve paths.
+        std::string home = platform::HomeDir();
+        if (home.empty()) { err = "home folder not found"; return false; }
+
+        std::string dataDir = platform::Join(home, ".local/share/opencode");
+        std::string storage = platform::Join(dataDir, "storage");
+        std::string auth    = platform::Join(dataDir, "auth.json");
+        std::string cache   = platform::Join(home, ".cache/opencode");
+        std::string desktop = platform::DesktopDir();
+
+        std::time_t now = std::time(nullptr);
+        std::tm lt = {};
+#ifdef _WIN32
+        localtime_s(&lt, &now);
+#else
+        localtime_r(&now, &lt);
+#endif
+        char stamp[32];
+        snprintf(stamp, sizeof(stamp), "%04d%02d%02d-%02d%02d%02d",
+                 lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min, lt.tm_sec);
+
+        // Matches opencode2.bat / opencode3.bat so the two archive stores stay
+        // compatible: ..._archiviate/<stamp>/{storage,opencode.db*}
+        std::string archiveRoot = platform::Join(desktop, "opencode_chats_archiviate");
+        std::string target      = platform::Join(archiveRoot, stamp);
+
+        // 4) archive what's there. A missing source is fine.
+        bool moved = false;
+        auto ensureTarget = [&]() {
+            platform::MakeDirs(archiveRoot);
+            platform::MakeDirs(target);
+        };
+        auto movePath = [&](const std::string& src, const std::string& dst) {
+            std::error_code ec;
+            std::filesystem::rename(std::filesystem::path(src), std::filesystem::path(dst), ec);
+            if (ec)
+            {
+                std::filesystem::copy(std::filesystem::path(src), std::filesystem::path(dst),
+                                      std::filesystem::copy_options::recursive |
+                                      std::filesystem::copy_options::overwrite_existing, ec);
+                if (!ec) std::filesystem::remove_all(std::filesystem::path(src), ec);
+            }
+            return !ec;
+        };
+        if (Here(storage))
+        {
+            ensureTarget();
+            if (movePath(storage, platform::Join(target, "storage"))) moved = true;
+        }
+        for (const char* f : { "opencode.db", "opencode.db-wal", "opencode.db-shm" })
+        {
+            std::string src = platform::Join(dataDir, f);
+            if (!Here(src)) continue;
+            ensureTarget();
+            if (movePath(src, platform::Join(target, f))) moved = true;
+        }
+        if (!moved)
+        {
+            std::error_code ec;
+            std::filesystem::remove(std::filesystem::path(target), ec);
+        }
+
+        // 5) clear saved tokens and the cache.
+        DeleteTree(cache);
+        std::error_code ec;
+        std::filesystem::remove(std::filesystem::path(auth), ec);
+
+        g_s.quotaHit = false;
+        g_s.revision++;
+        err.clear();
+        return true;
     }
 }

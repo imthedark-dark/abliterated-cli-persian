@@ -20,6 +20,9 @@
 #include "velo.h"
 #include "ui.h"
 #include "../chat/session.h"
+#include "../setup/setup.h"
+#include "../backend/warp/warp.h"
+#include "../backend/platform/platform.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -27,12 +30,14 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifdef _WIN32
 #include <windows.h>
 #include <wincodec.h>
 #include <shellapi.h>
-#include <ctype.h>
 #pragma comment(lib, "windowscodecs.lib")
+#endif
 
+#include <ctype.h>
 #include <math.h>
 #include <string.h>
 #include <stdio.h>
@@ -40,6 +45,8 @@
 #include <float.h>
 #include <time.h>
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -78,7 +85,7 @@ namespace
     }
 
     // Is each tool's binary installed? Checked once, on the first frame.
-    bool g_installed[3] = { true, true, true };
+    bool g_installed[4] = { true, true, true, true };
 
     ui::Host     g_host;
     ui::Settings g_set;
@@ -118,6 +125,28 @@ namespace
     char  g_status[192] = "ready";
     float g_statusT = 0.0f;
     bool  g_statusErr = false;
+
+    // ---- first-run intro (over the launcher): 0 welcome, 1 agents, 2 installing
+    bool   g_introOpen = false;
+    int    g_introStep = 0;
+    double g_introStepAt = 0.0;         // when the current step began, for its entrance
+    float  g_introA = 0.0f;             // the whole intro's fade
+    bool   g_introPick[setup::Count] = {};
+
+    void IntroGo(int step)
+    {
+        g_introStep = step;
+        g_introStepAt = ImGui::GetTime();
+    }
+
+    // Opens the intro on a step and starts a fresh check of what's installed.
+    void OpenIntro(int step)
+    {
+        g_introOpen = true;
+        IntroGo(step);
+        for (auto& p : g_introPick) p = false;
+        setup::Check();
+    }
 
     // ---- chat
     int     g_chatTool = 0;             // the tool the open chat runs
@@ -163,7 +192,7 @@ namespace
     // Sidebar: 0 = files, 1 = chats.
     struct FileNode
     {
-        std::wstring path;
+        std::string path;
         std::string name;
         bool dir = false, open = false, loaded = false;
         std::vector<FileNode> kids;
@@ -173,6 +202,11 @@ namespace
     std::string g_rootFor;
     int  g_doneTools = -1;              // finished tool calls, to refresh after edits
     int  g_historyFor = -1;             // g_startCount the history was fetched for
+
+    // OpenCode quota handling: rotate WARP and resume the same session.
+    bool        g_quotaHandled = false;
+    bool        g_quotaRotating = false;
+    std::string g_quotaSession;
     bool g_wasBusy = false;
 
     double g_boot = -1.0;
@@ -248,21 +282,7 @@ namespace
         g_statusT = 0.0f;
     }
 
-    std::wstring Widen(const char* s)
-    {
-        std::wstring w;
-        // Plain UTF-8 -> UTF-16; enough for paths.
-        for (const unsigned char* p = (const unsigned char*)s; *p; )
-        {
-            unsigned cp = *p++;
-            if (cp >= 0xF0 && p[0] && p[1] && p[2]) { cp = ((cp & 7) << 18) | ((p[0] & 63) << 12) | ((p[1] & 63) << 6) | (p[2] & 63); p += 3; }
-            else if (cp >= 0xE0 && p[0] && p[1])    { cp = ((cp & 15) << 12) | ((p[0] & 63) << 6) | (p[1] & 63); p += 2; }
-            else if (cp >= 0xC0 && p[0])            { cp = ((cp & 31) << 6) | (p[0] & 63); p += 1; }
-            if (cp >= 0x10000) { cp -= 0x10000; w += (wchar_t)(0xD800 + (cp >> 10)); w += (wchar_t)(0xDC00 + (cp & 0x3FF)); }
-            else w += (wchar_t)cp;
-        }
-        return w;
-    }
+    std::wstring Widen(const char* s) { return platform::Widen(s ? s : ""); }
 
     // ================================================================ launch
     // Once a frame: start the fetch, adopt its list when it lands, and keep the
@@ -301,24 +321,28 @@ namespace
 
     chat::Backend ToolBackend(int tool)
     {
-        return tool == ui::Tool_Claude ? chat::Backend::Claude : tool == ui::Tool_Omp ? chat::Backend::Omp : chat::Backend::OpenCode;
+        switch (tool)
+        {
+        case ui::Tool_Claude:      return chat::Backend::Claude;
+        case ui::Tool_Antigravity: return chat::Backend::Antigravity;
+        case ui::Tool_DeepSeek:    return chat::Backend::DeepSeek;
+        default:                   return chat::Backend::OpenCode;
+        }
     }
     bool IsClaude() { return chat::Get().backend == chat::Backend::Claude; }
     const char* AgentName() { return chat::BackendName(chat::Get().backend); }
     const char* AgentCrumb()
     {
-        chat::Backend b = chat::Get().backend;
-        return b == chat::Backend::Claude ? "claude" : b == chat::Backend::OpenCode ? "opencode" : "oh-my-pi";
+        switch (chat::Get().backend)
+        {
+        case chat::Backend::Claude:      return "claude";
+        case chat::Backend::OpenCode:    return "opencode";
+        case chat::Backend::Antigravity: return "antigravity";
+        default:                         return "deepseek";
+        }
     }
 
-    std::string Narrow(const std::wstring& w)
-    {
-        if (w.empty()) return std::string();
-        int n = ::WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr);
-        std::string s((size_t)n, '\0');
-        ::WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &s[0], n, nullptr, nullptr);
-        return s;
-    }
+    std::string Narrow(const std::wstring& w) { return platform::Narrow(w); }
 
     // Starts the chat for the launcher's tool, or restarts the open chat's tool
     // (New chat, or reopening a past session with `resume`).
@@ -327,7 +351,7 @@ namespace
         int tool = g_chatMode ? g_chatTool : g_set.tool;
         chat::Options opt;
         opt.backend = ToolBackend(tool);
-        opt.cwd = Widen(g_set.folder);
+        opt.cwd = g_set.folder;
         opt.resumeId = resume;
         if (opt.backend == chat::Backend::Claude)
         {
@@ -339,6 +363,15 @@ namespace
         {
             opt.model = g_set.opencodeModel;
             if (g_set.planMode) opt.mode = "plan";
+            // WARP rotation is opencode-only. UI owns the policy; chat::Start
+            // just reads these Options and injects the env on spawn.
+            if (g_set.ocRotateIp)
+            {
+                opt.ocSpoof = true;
+                opt.ocClientUA = g_set.ocClientUA;
+                std::string proxy;
+                if (warp::ProxyUrl(proxy)) opt.ocProxyUrl = std::move(proxy);
+            }
         }
         std::string err;
         if (!chat::Start(opt, err)) { SetStatus(true, "error: %s", err.c_str()); return; }
@@ -354,6 +387,9 @@ namespace
         g_pendingAtts.clear();
         g_renameId.clear();
         g_effortCheckedRev = -1;
+        g_quotaHandled = false;
+        g_quotaRotating = false;
+        g_quotaSession.clear();
         SetStatus(false, "chat open");
     }
 
@@ -410,6 +446,41 @@ namespace
             for (const auto& c : st.efforts)
                 if (c.value == e.second) { chat::SetEffort(e.second); return; }
             return;
+        }
+    }
+
+    // OpenCode free-tier quota: rotate WARP, then resume the same session.
+    // Mirrors opencode2.txt's :quota_rotate -> :auto_rotate -> :run loop.
+    void HandleQuotaRotation()
+    {
+        chat::State& st = chat::Get();
+        if (!g_set.ocRotateIp || st.backend != chat::Backend::OpenCode) return;
+
+        if (g_quotaRotating)
+        {
+            if (warp::GetState() == warp::State::Connected && !warp::ExitIp().empty())
+            {
+                g_quotaRotating = false;
+                std::string resume = g_quotaSession;
+                SetStatus(false, "rotated IP - resuming");
+                StartChat(resume);
+            }
+            else if (warp::GetState() == warp::State::Failed)
+            {
+                g_quotaRotating = false;
+                SetStatus(true, "IP rotation failed: %s", warp::Error().c_str());
+            }
+            return;
+        }
+
+        if (st.quotaHit && !g_quotaHandled)
+        {
+            g_quotaHandled = true;
+            if (st.sessionId.empty()) return;
+            g_quotaSession = st.sessionId;
+            g_quotaRotating = true;
+            SetStatus(false, "quota hit - rotating IP");
+            warp::Rotate();
         }
     }
 
@@ -505,10 +576,11 @@ namespace
 
     // ================================================================ cards
     struct CardInfo { const char* name; const char* desc; Glyph icon; };
-    const CardInfo kCards[3] = {
+    const CardInfo kCards[4] = {
         { "OpenCode",   "open-source agent", Glyph::Code     },
         { "Claude CLI", "Anthropic's agent", Glyph::Terminal },
-        { "oh-my-pi",   "fast pi harness",   Glyph::Zap      },
+        { "Antigravity", "Google's agent",   Glyph::Globe    },
+        { "DeepSeek",   "harness agent",     Glyph::Terminal },
     };
 
     float ToolCards(ImDrawList* dl, ImVec2 o, float W, float y)
@@ -518,11 +590,11 @@ namespace
         y += 18.0f;
 
         const float gap = 12.0f;
-        float cw = (W - kPad * 2.0f - gap * 2.0f) / 3.0f;
+        float cw = (W - kPad * 2.0f - gap * 3.0f) / 4.0f;
         float selX = Anim(ImGui::GetID("##selx"), o.x + kPad + g_set.tool * (cw + gap), 12.0f);
         float selA = Enter(260.0f);
 
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < 4; i++)
         {
             float a = Enter(140.0f + i * 70.0f);
             ImVec2 mn(o.x + kPad + i * (cw + gap), y + (1.0f - a) * 12.0f);
@@ -719,6 +791,63 @@ namespace
             ImGui::SetCursorPosY(5.0f);
             Checkbox(g_modelsReady ? "Plan mode (read-only)" : "Plan mode (loading models)", &g_set.planMode);
             ImGui::EndChild();
+
+            // Row 2: WARP IP rotation (opencode-only). The toggle flips, then
+            // the right slot shows status / install state / stage.
+            ImGui::Dummy(ImVec2(1.0f, 4.0f));
+            ImGui::BeginChild("##ocrot", ImVec2(half, 30.0f), 0, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+            ImGui::SetCursorPosY(5.0f);
+            bool wasOn = g_set.ocRotateIp;
+            Checkbox("Rotate IP (WARP)", &g_set.ocRotateIp);
+            // First flip to on: kick off an install if either dep is missing.
+            if (!wasOn && g_set.ocRotateIp &&
+                warp::InstallState() != warp::Install::Downloading &&
+                warp::InstallState() != warp::Install::Installing &&
+                (!warp::WarpInstalled() || !warp::OpencodeInstalled()))
+            {
+                warp::InstallAll();
+            }
+            // First time it's on, connect so the exit IP is visible.
+            if (!wasOn && g_set.ocRotateIp && warp::WarpInstalled() &&
+                warp::GetState() == warp::State::Disconnected)
+            {
+                // EnsureNewIp connects and rotates if the persisted last IP is
+                // the one we would otherwise reuse.
+                warp::EnsureNewIp();
+            }
+            ImGui::EndChild();
+            ImGui::SameLine(0.0f, 12.0f);
+            ImGui::BeginChild("##ocrotstatus", ImVec2(half, 30.0f), 0, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+            if (g_set.ocRotateIp)
+            {
+                ImGui::SetCursorPosY(8.0f);
+                warp::Install inst = warp::InstallState();
+                if (inst == warp::Install::Downloading || inst == warp::Install::Installing)
+                    ImGui::TextDisabled("%s", warp::InstallStage().c_str());
+                else if (inst == warp::Install::Failed)
+                    ImGui::TextDisabled("install failed: %s", warp::Error().c_str());
+                else if (!warp::WarpInstalled() || !warp::OpencodeInstalled())
+                {
+                    if (ImGui::SmallButton("install deps"))
+                        warp::InstallAll();
+                }
+                else
+                {
+                    warp::State ws = warp::GetState();
+                    if (ws == warp::State::Connected && !warp::ExitIp().empty())
+                        ImGui::TextDisabled("WARP . IP %s", warp::ExitIp().c_str());
+                    else if (ws == warp::State::Connected)
+                        ImGui::TextDisabled("WARP connected");
+                    else if (ws == warp::State::Connecting)
+                        ImGui::TextDisabled("WARP connecting...");
+                    else if (ws == warp::State::Failed)
+                        ImGui::TextDisabled("WARP error: %s", warp::Error().c_str());
+                    else
+                        ImGui::TextDisabled("WARP ready");
+                }
+            }
+            ImGui::EndChild();
+
             EndPage();
         }
         if (BeginPage("p_claude", ui::Tool_Claude, g_set.tool, OptionsPage()))
@@ -737,20 +866,51 @@ namespace
             ImGui::EndChild();
             EndPage();
         }
-        if (BeginPage("p_omp", ui::Tool_Omp, g_set.tool, OptionsPage()))
+        if (BeginPage("p_agy", ui::Tool_Antigravity, g_set.tool, OptionsPage()))
         {
             PageCaps("WORKING FOLDER");
             FolderRow(cw);
             ImGui::Dummy(ImVec2(1.0f, 4.0f));
             ImVec2 p = ImGui::GetCursorScreenPos();
             ImDrawList* pdl = ImGui::GetWindowDrawList();
-            if (g_installed[ui::Tool_Omp])
+            if (g_installed[ui::Tool_Antigravity])
+            {
                 Text(pdl, g_mono, 12.0f, ImVec2(p.x, p.y + 8.0f), Fade(t.TextInactive, PageFade()),
                      "model and mode are picked inside the chat");
+                ImGui::Dummy(ImVec2(cw, 30.0f));
+            }
             else
-                Text(pdl, g_mono, 12.0f, ImVec2(p.x, p.y + 8.0f), Fade(t.Risky, PageFade()),
-                     "not installed:  bun install -g @oh-my-pi/pi-coding-agent");
-            ImGui::Dummy(ImVec2(cw, 30.0f));
+            {
+                // Not installed: the line opens setup on its agents step.
+                const char* msg = "not installed - click to set it up";
+                ImGui::InvisibleButton("##agysetup", ImVec2(cw, 30.0f));
+                bool hov = ImGui::IsItemHovered();
+                if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) OpenIntro(1);
+                Text(pdl, g_mono, 12.0f, ImVec2(p.x, p.y + 8.0f), Fade(hov ? t.Text : t.Risky, PageFade()), msg);
+            }
+            EndPage();
+        }
+        if (BeginPage("p_dsh", ui::Tool_DeepSeek, g_set.tool, OptionsPage()))
+        {
+            PageCaps("WORKING FOLDER");
+            FolderRow(cw);
+            ImGui::Dummy(ImVec2(1.0f, 4.0f));
+            ImVec2 p = ImGui::GetCursorScreenPos();
+            ImDrawList* pdl = ImGui::GetWindowDrawList();
+            if (g_installed[ui::Tool_DeepSeek])
+            {
+                Text(pdl, g_mono, 12.0f, ImVec2(p.x, p.y + 8.0f), Fade(t.TextInactive, PageFade()),
+                     "headless profile; model is set in DeepSeek Harness");
+                ImGui::Dummy(ImVec2(cw, 30.0f));
+            }
+            else
+            {
+                const char* msg = "not installed - click to set it up";
+                ImGui::InvisibleButton("##dshsetup", ImVec2(cw, 30.0f));
+                bool hov = ImGui::IsItemHovered();
+                if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) OpenIntro(1);
+                Text(pdl, g_mono, 12.0f, ImVec2(p.x, p.y + 8.0f), Fade(hov ? t.Text : t.Risky, PageFade()), msg);
+            }
             EndPage();
         }
         ImGui::EndChild();
@@ -781,6 +941,18 @@ namespace
 
         float vw = TextW(g_mono, size, kVersion);
         Text(dl, g_mono, size, ImVec2(o.x + W - kPad - vw, y), Fade(t.TextInactive, a * 0.6f), kVersion);
+
+        // "setup" beside the version: reopens the intro on its agents step.
+        const char* sl = "setup";
+        float sw = TextW(g_mono, size, sl);
+        ImVec2 smn(o.x + W - kPad - vw - 16.0f - sw, y - 3.0f);
+        ImGui::SetCursorScreenPos(smn);
+        ImGui::InvisibleButton("##setuplink", ImVec2(sw, size + 6.0f));
+        bool hov = ImGui::IsItemHovered();
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && !g_chatMode) OpenIntro(1);
+        float hot = Anim(ImGui::GetID("##setuphot"), hov ? 1.0f : 0.0f, 16.0f);
+        Text(dl, g_mono, size, ImVec2(smn.x, y), Fade(LerpCol(t.TextInactive, t.Text, hot), a * (0.6f + 0.4f * hot)), sl);
+        dl->AddLine(ImVec2(smn.x, y + size + 2.0f), ImVec2(smn.x + sw * hot, y + size + 2.0f), Fade(t.Text, a * hot));
     }
 
     // The launcher body, laid out in a 560x404 box centred in the window so it
@@ -810,6 +982,294 @@ namespace
             }
         }
         StatusLine(dl, o, LW, statusY);
+    }
+
+    // ================================================================ first-run intro
+    // Three steps laid over the launcher box: a welcome, the agents (found or not,
+    // with a box to install each missing one), and the installs as they run.
+    // setup:: does the work on its own thread; this only reads Snapshot().
+
+    void FinishIntro()
+    {
+        g_introOpen = false;
+        g_set.introDone = true;
+        // Whatever was just installed is now findable: refresh the tool cards, and
+        // fetch OpenCode's models again in case it's new.
+        setup::RefreshPath();
+        for (int i = 0; i < 4; i++)
+        {
+            std::string exe;
+            g_installed[i] = chat::FindExe(chat::BackendExe(ToolBackend(i)), exe);
+        }
+        g_fetch.reset();
+        g_modelsReady = false;
+        g_models.clear();
+        SetStatus(false, "setup done");
+    }
+
+    bool IsHere(setup::Status s) { return s == setup::Status::Installed || s == setup::Status::Done; }
+
+    // The tick box: a square that fills from the centre, like the prompt's.
+    void TickBox(ImDrawList* dl, ImVec2 mn, float on, float hot, float a, bool locked)
+    {
+        const Theme& t = theme();
+        ImVec2 mx(mn.x + 16.0f, mn.y + 16.0f);
+        dl->AddRect(mn, mx, Fade(LerpCol(t.Border, t.Accent, VMax(on, hot * 0.6f)), a * (locked ? 0.6f : 1.0f)));
+        float in = 7.0f * (1.0f - EaseF(Ease::OutBack, on));
+        if (on > 0.01f)
+            dl->AddRectFilled(ImVec2(mn.x + 3.0f + in, mn.y + 3.0f + in), ImVec2(mx.x - 3.0f - in, mx.y - 3.0f - in),
+                              Fade(t.Accent, a * on * (locked ? 0.6f : 1.0f)));
+    }
+
+    // Small uppercase step label and a title under it.
+    void IntroHeader(ImDrawList* dl, ImVec2 p, const char* caps, const char* title, const char* sub, float a)
+    {
+        const Theme& t = theme();
+        Caps(dl, p, caps, a);
+        Text(dl, g_semi, 18.0f, ImVec2(p.x, p.y + 15.0f), Fade(t.Text, a), title);
+        if (sub) Text(dl, g_body, 12.5f, ImVec2(p.x, p.y + 41.0f), Fade(t.TextInactive, a), sub);
+    }
+
+    void IntroView(ImDrawList* dl, ImVec2 wo, float W, float H, float a)
+    {
+        const Theme& t = theme();
+        ImVec2 o(floorf(wo.x + (W - kLauncherSize.x) * 0.5f), floorf(wo.y + (H - kLauncherSize.y) * 0.5f));
+        float LW = kLauncherSize.x, LH = kLauncherSize.y;
+        float since = (float)(ImGui::GetTime() - g_introStepAt);
+        // Staggered entrance within a step.
+        auto In = [&](float delayMs) {
+            if (!t.Animations) return a;
+            return a * EaseF(Ease::OutCubic, Clamp01((since * 1000.0f - delayMs) / 420.0f));
+        };
+
+        setup::Item it[setup::Count];
+        setup::Snapshot(it);
+        bool busy = setup::Busy();
+        const float btnH = 36.0f;
+        float footY = o.y + LH - 18.0f - btnH;
+
+        if (g_introStep == 0)
+        {
+            // ---------------------------------------------------- welcome
+            float cx = o.x + LW * 0.5f;
+            float y = o.y + kBarH + 54.0f;
+            float a0 = In(0.0f);
+            float cw = TextW(g_mono, 11.0f, "WELCOME");
+            Caps(dl, ImVec2(cx - cw * 0.5f, y - (1.0f - a0) * 6.0f), "WELCOME", a0);
+
+            // The name types itself out, with the block cursor after it.
+            const char* full = "abliterated.cli";
+            const int nameLen = 11;                         // "abliterated"
+            int total = (int)strlen(full);
+            int shown = t.Animations ? VMin(total, (int)VMax(0.0f, (since - 0.15f) * 24.0f)) : total;
+            const float ts = 30.0f;
+            float fw = TextW(g_monoTitle, ts, full);
+            float tx = floorf(cx - fw * 0.5f), ty = y + 22.0f;
+            int a1 = VMin(shown, nameLen);
+            Text(dl, g_monoTitle, ts, ImVec2(tx, ty), Fade(t.Text, a), full, full + a1);
+            float x = tx + TextW(g_monoTitle, ts, full, full + a1);
+            if (shown > nameLen)
+            {
+                Text(dl, g_monoTitle, ts, ImVec2(x, ty), Fade(t.TextInactive, a), full + nameLen, full + shown);
+                x += TextW(g_monoTitle, ts, full + nameLen, full + shown);
+            }
+            dl->AddRectFilled(ImVec2(x + 4.0f, ty + 4.0f), ImVec2(x + 18.0f, ty + ts + 2.0f),
+                              Fade(t.Text, a * (0.15f + 0.85f * Blink())));
+
+            float a2 = In(420.0f), a3 = In(520.0f);
+            const char* s1 = "One clean home for your coding agents.";
+            const char* s2 = "First, let's check which ones you have.";
+            Text(dl, g_body, 15.0f, ImVec2(floorf(cx - TextW(g_body, 15.0f, s1) * 0.5f), ty + 52.0f + (1.0f - a2) * 6.0f), Fade(t.Text, a2), s1);
+            Text(dl, g_body, 13.0f, ImVec2(floorf(cx - TextW(g_body, 13.0f, s2) * 0.5f), ty + 76.0f + (1.0f - a3) * 6.0f), Fade(t.TextInactive, a3), s2);
+
+            float a4 = In(640.0f);
+            ImVec2 bmn(floorf(cx - 110.0f), o.y + LH - 112.0f + (1.0f - a4) * 8.0f), bmx(bmn.x + 220.0f, bmn.y + 44.0f);
+            if (WipeButton("##introgo", bmn, bmx, "Get started", a4, true, Glyph::None, true, 14.5f) && a4 > 0.5f)
+                IntroGo(1);
+
+            const char* skip = "skip setup";
+            float sw = TextW(g_mono, 11.0f, skip);
+            ImVec2 smn(o.x + LW - kPad - sw, o.y + LH - 30.0f);
+            ImGui::SetCursorScreenPos(ImVec2(smn.x, smn.y - 3.0f));
+            ImGui::InvisibleButton("##introskip", ImVec2(sw, 18.0f));
+            bool sh = ImGui::IsItemHovered();
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) FinishIntro();
+            Text(dl, g_mono, 11.0f, smn, Fade(sh ? t.Text : t.TextInactive, a4 * 0.9f), skip);
+        }
+        else if (g_introStep == 1)
+        {
+            // ---------------------------------------------------- the agents
+            IntroHeader(dl, ImVec2(o.x + kPad, o.y + kBarH + 16.0f), "STEP 1 OF 2", "Your coding agents",
+                        "Tick anything you want installed. Ones you already have are left alone.", In(0.0f));
+
+            bool nodeMissing = !IsHere(it[setup::Node].status);
+            bool npmPicked = false;
+            for (int i = 0; i < setup::Count; i++)
+                if (g_introPick[i] && setup::Describe(i).viaNpm && !IsHere(it[i].status)) npmPicked = true;
+            bool nodeForced = nodeMissing && npmPicked;
+
+            const float rh = 42.0f;
+            float y0 = o.y + kBarH + 80.0f;
+            int picks = 0;
+            for (int i = 0; i < setup::Count; i++)
+            {
+                const setup::Info& info = setup::Describe(i);
+                setup::Status s = it[i].status;
+                bool checking = (s == setup::Status::Checking || s == setup::Status::Unknown);
+                bool missing = (s == setup::Status::Missing);
+                bool forced = (i == setup::Node && nodeForced);
+                if (!missing) g_introPick[i] = false;
+                bool on = forced || g_introPick[i];
+                if (on && missing) picks++;
+
+                float ra = In(90.0f + i * 55.0f);
+                ImVec2 mn(o.x + kPad + (1.0f - ra) * 10.0f, y0 + i * rh), mx(mn.x + LW - kPad * 2.0f, mn.y + rh - 5.0f);
+                float cy = (mn.y + mx.y) * 0.5f;
+
+                ImGui::PushID(i);
+                ImGui::SetCursorScreenPos(mn);
+                ImGui::InvisibleButton("##agent", ImVec2(mx.x - mn.x, mx.y - mn.y));
+                bool hov = ImGui::IsItemHovered() && missing && !forced;
+                if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && missing && !forced && !busy) g_introPick[i] = !g_introPick[i];
+                float hot = Anim(ImGui::GetID("##hot"), hov ? 1.0f : 0.0f, 16.0f);
+                float onA = Anim(ImGui::GetID("##on"), on ? 1.0f : 0.0f, 16.0f);
+                ImGui::PopID();
+
+                dl->AddRectFilled(mn, mx, Fade(LerpCol(t.Section, t.Element, hot * 0.7f + onA * 0.3f), ra));
+                dl->AddRect(mn, mx, Fade(LerpCol(t.Border, Lighten(t.Border, 0.25f), VMax(hot, onA * 0.6f)), ra));
+
+                // Left: tick box (missing), check (here), or spinner (checking).
+                ImVec2 bp(mn.x + 13.0f, cy - 8.0f);
+                if (checking) Spinner(dl, ImVec2(bp.x + 8.0f, cy), 5.5f, Fade(t.TextInactive, ra));
+                else if (missing) TickBox(dl, bp, onA, hot, ra, forced);
+                else DrawGlyph(dl, Glyph::Check, ImVec2(bp.x + 1.0f, cy - 7.0f), ImVec2(bp.x + 15.0f, cy + 7.0f), Fade(t.Text, ra));
+
+                float nx = mn.x + 42.0f;
+                Text(dl, g_body, 14.0f, ImVec2(nx, cy - 16.0f), Fade(t.Text, ra), info.name);
+                Text(dl, g_mono, 11.0f, ImVec2(nx, cy + 2.0f), Fade(t.TextInactive, ra * 0.85f), info.how);
+
+                // Right: what we found.
+                std::string right;
+                ImU32 rc = t.TextInactive;
+                if (checking) right = "checking";
+                else if (missing) { right = forced ? "required" : on ? "will install" : "not installed"; if (on) rc = t.Text; }
+                else right = it[i].version.empty() ? "installed" : it[i].version;
+                right = Ellipsize(g_mono, 11.5f, right, 150.0f);
+                float rw = TextW(g_mono, 11.5f, right.c_str());
+                Text(dl, g_mono, 11.5f, ImVec2(mx.x - 14.0f - rw, cy - 7.0f), Fade(rc, ra), right.c_str());
+            }
+
+            // Footer: what's about to happen, Skip, and Install / Continue.
+            float fa = In(420.0f);
+            char note[96];
+            if (busy) snprintf(note, sizeof(note), "checking this machine...");
+            else if (picks > 0) snprintf(note, sizeof(note), "accepts each installer's licence terms");
+            else snprintf(note, sizeof(note), "nothing to install");
+            std::string nshow = Ellipsize(g_mono, 11.0f, note, LW - kPad * 2.0f - 240.0f);
+            Text(dl, g_mono, 11.0f, ImVec2(o.x + kPad, footY + 12.0f), Fade(t.TextInactive, fa), nshow.c_str());
+
+            ImVec2 g1(o.x + LW - kPad, footY + btnH), g0(g1.x - 132.0f, footY);
+            ImVec2 s1(g0.x - 8.0f, g1.y), s0(s1.x - 84.0f, footY);
+            if (WipeButton("##introskip1", s0, s1, "Skip", fa, false, Glyph::None, false, 13.5f, !busy)) FinishIntro();
+            char label[32];
+            if (picks > 0) snprintf(label, sizeof(label), "Install (%d)", picks);
+            else snprintf(label, sizeof(label), "Continue");
+            if (WipeButton("##introinstall", g0, g1, label, fa, true, Glyph::None, picks > 0, 13.5f, !busy))
+            {
+                if (picks > 0)
+                {
+                    bool want[setup::Count];
+                    for (int i = 0; i < setup::Count; i++) want[i] = g_introPick[i];
+                    if (nodeForced) want[setup::Node] = true;
+                    setup::Install(want);
+                    IntroGo(2);
+                }
+                else FinishIntro();
+            }
+        }
+        else
+        {
+            // ---------------------------------------------------- installing
+            int queued = 0, finished = 0, failed = 0;
+            bool nodeQueued = false;
+            for (int i = 0; i < setup::Count; i++)
+            {
+                setup::Status s = it[i].status;
+                bool mine = (s == setup::Status::Waiting || s == setup::Status::Installing ||
+                             s == setup::Status::Done || s == setup::Status::Failed);
+                if (!mine) continue;
+                queued++;
+                if (s == setup::Status::Done) finished++;
+                if (s == setup::Status::Failed) { finished++; failed++; }
+                if (i == setup::Node && (s == setup::Status::Waiting || s == setup::Status::Installing)) nodeQueued = true;
+            }
+            const char* title = busy ? "Installing" : failed ? "Finished, with problems" : "All set";
+            const char* sub = busy ? (nodeQueued ? "Node.js may ask for administrator permission."
+                                                 : "This can take a minute or two. Keep the app open.")
+                                   : failed ? "You can try again from setup, beside the version number."
+                                            : "Everything you picked is ready to launch.";
+            IntroHeader(dl, ImVec2(o.x + kPad, o.y + kBarH + 16.0f), "STEP 2 OF 2", title, sub, In(0.0f));
+
+            const float rh = 40.0f;
+            float y = o.y + kBarH + 80.0f;
+            int row = 0;
+            for (int i = 0; i < setup::Count; i++)
+            {
+                setup::Status s = it[i].status;
+                if (!(s == setup::Status::Waiting || s == setup::Status::Installing ||
+                      s == setup::Status::Done || s == setup::Status::Failed)) continue;
+                const setup::Info& info = setup::Describe(i);
+                float ra = In(90.0f + row * 55.0f);
+                ImVec2 mn(o.x + kPad + (1.0f - ra) * 10.0f, y + row * rh), mx(mn.x + LW - kPad * 2.0f, mn.y + rh - 5.0f);
+                float cy = (mn.y + mx.y) * 0.5f;
+                row++;
+
+                bool active = (s == setup::Status::Installing);
+                float pulse = active ? 0.5f + 0.5f * sinf((float)ImGui::GetTime() * 4.0f) : 0.0f;
+                dl->AddRectFilled(mn, mx, Fade(active ? t.Element : t.Section, ra));
+                dl->AddRect(mn, mx, Fade(active ? LerpCol(Lighten(t.Border, 0.2f), t.Accent, pulse * 0.6f) : t.Border, ra));
+
+                ImVec2 ic(mn.x + 21.0f, cy);
+                if (s == setup::Status::Installing) Spinner(dl, ic, 5.5f, Fade(t.Text, ra));
+                else if (s == setup::Status::Done)
+                    DrawGlyph(dl, Glyph::Check, ImVec2(ic.x - 7.0f, ic.y - 7.0f), ImVec2(ic.x + 7.0f, ic.y + 7.0f), Fade(t.Text, ra));
+                else if (s == setup::Status::Failed)
+                    DrawGlyph(dl, Glyph::Cross, ImVec2(ic.x - 6.0f, ic.y - 6.0f), ImVec2(ic.x + 6.0f, ic.y + 6.0f), Fade(t.Risky, ra));
+                else
+                    dl->AddRect(ImVec2(ic.x - 4.0f, ic.y - 4.0f), ImVec2(ic.x + 4.0f, ic.y + 4.0f), Fade(t.TextInactive, ra * 0.7f));
+
+                float nx = mn.x + 42.0f, maxW = mx.x - 14.0f - nx;
+                Text(dl, g_body, 14.0f, ImVec2(nx, cy - 17.0f), Fade(t.Text, ra), info.name);
+                std::string detail;
+                ImU32 dc = t.TextInactive;
+                if (s == setup::Status::Waiting) detail = "waiting";
+                else if (s == setup::Status::Installing) detail = it[i].line.empty() ? "starting..." : it[i].line;
+                else if (s == setup::Status::Done) detail = it[i].version.empty() ? "installed" : "installed  " + it[i].version;
+                else { detail = it[i].error; dc = t.Risky; }
+                detail = Ellipsize(g_mono, 11.0f, detail, maxW);
+                Text(dl, g_mono, 11.0f, ImVec2(nx, cy + 2.0f), Fade(dc, ra), detail.c_str());
+            }
+
+            float fa = In(300.0f);
+            char prog[48];
+            snprintf(prog, sizeof(prog), "%d of %d done", finished, queued);
+            Text(dl, g_mono, 11.0f, ImVec2(o.x + kPad, footY + 12.0f), Fade(t.TextInactive, fa), prog);
+            ImVec2 g1(o.x + LW - kPad, footY + btnH), g0(g1.x - 132.0f, footY);
+            if (WipeButton("##introfinish", g0, g1, "Finish", fa, true, Glyph::None, true, 13.5f, !busy)) FinishIntro();
+        }
+
+        // Step dots, bottom centre (the welcome has room for them).
+        if (g_introStep == 0)
+        {
+            float cx = o.x + LW * 0.5f, dy = o.y + LH - 26.0f;
+            for (int k = 0; k < 3; k++)
+            {
+                float on = (k == g_introStep) ? 1.0f : 0.0f;
+                float w = 6.0f + 10.0f * on;
+                float x = cx - 22.0f + k * 14.0f + (k > g_introStep ? 10.0f : 0.0f);
+                dl->AddRectFilled(ImVec2(x, dy), ImVec2(x + w, dy + 4.0f), Fade(on > 0.5f ? t.Text : t.Border, a));
+            }
+        }
     }
 
     // ================================================================ chat: content
@@ -1253,143 +1713,47 @@ namespace
     }
 
     // ------------------------------------------------------- image attachments
-    // Encodes a WIC bitmap source as PNG into a byte vector, via an HGLOBAL
-    // IStream the encoder owns. Pulled out so paste and (future) drop paths
-    // share one encode path.
-    bool WicEncodePng(IWICImagingFactory* factory, IWICBitmapSource* src, std::vector<unsigned char>& out)
-    {
-        IStream* stream = nullptr;
-        if (FAILED(::CreateStreamOnHGlobal(nullptr, TRUE, &stream))) return false;
-        bool ok = false;
-        IWICBitmapEncoder* enc = nullptr;
-        if (SUCCEEDED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &enc)))
-        {
-            if (SUCCEEDED(enc->Initialize(stream, WICBitmapEncoderNoCache)))
-            {
-                IWICBitmapFrameEncode* frame = nullptr;
-                IPropertyBag2* props = nullptr;
-                if (SUCCEEDED(enc->CreateNewFrame(&frame, &props)))
-                {
-                    frame->Initialize(props);
-                    UINT w = 0, h = 0; src->GetSize(&w, &h);
-                    frame->SetSize(w, h);
-                    WICPixelFormatGUID pf = GUID_WICPixelFormat32bppBGRA;
-                    frame->SetPixelFormat(&pf);
-                    if (SUCCEEDED(frame->WriteSource(src, nullptr)) &&
-                        SUCCEEDED(frame->Commit()) &&
-                        SUCCEEDED(enc->Commit()))
-                    {
-                        LARGE_INTEGER zero = {};
-                        stream->Seek(zero, STREAM_SEEK_SET, nullptr);
-                        STATSTG stat = {};
-                        if (SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME)))
-                        {
-                            out.resize((size_t)stat.cbSize.QuadPart);
-                            ULONG read = 0;
-                            if (SUCCEEDED(stream->Read(out.data(), (ULONG)out.size(), &read)) && read == out.size())
-                                ok = true;
-                        }
-                    }
-                    if (props) props->Release();
-                    frame->Release();
-                }
-            }
-            enc->Release();
-        }
-        stream->Release();
-        return ok;
-    }
-
-    // Pulls an image off the clipboard. Prefers a raw CF_PNG blob (what browsers
-    // and modern editors publish); falls back to CF_BITMAP re-encoded through
-    // WIC so bitmaps from Snipping Tool / Paint still work.
+    // Pulls a PNG off the clipboard. Windows prefers a raw CF_PNG blob and
+    // falls back to CF_BITMAP via WIC; Linux tries wl-paste then xclip.
     bool PasteClipboardImage()
     {
-        if (!::OpenClipboard(nullptr)) return false;
-        bool added = false;
-
-        static const UINT cfPng = ::RegisterClipboardFormatW(L"PNG");
-        if (cfPng && ::IsClipboardFormatAvailable(cfPng))
-        {
-            HGLOBAL hg = (HGLOBAL)::GetClipboardData(cfPng);
-            if (hg)
-            {
-                void* src = ::GlobalLock(hg);
-                SIZE_T n = ::GlobalSize(hg);
-                if (src && n > 8)
-                {
-                    chat::Attachment a;
-                    a.mime = "image/png";
-                    a.bytes.assign((unsigned char*)src, (unsigned char*)src + n);
-                    g_pendingAtts.push_back(std::move(a));
-                    added = true;
-                }
-                if (src) ::GlobalUnlock(hg);
-            }
-        }
-
-        if (!added && ::IsClipboardFormatAvailable(CF_BITMAP))
-        {
-            HBITMAP hbmp = (HBITMAP)::GetClipboardData(CF_BITMAP);
-            if (hbmp)
-            {
-                IWICImagingFactory* factory = nullptr;
-                if (SUCCEEDED(::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                                 IID_PPV_ARGS(&factory))))
-                {
-                    IWICBitmap* wicBmp = nullptr;
-                    if (SUCCEEDED(factory->CreateBitmapFromHBITMAP(hbmp, nullptr, WICBitmapUsePremultipliedAlpha, &wicBmp)))
-                    {
-                        std::vector<unsigned char> png;
-                        if (WicEncodePng(factory, wicBmp, png) && !png.empty())
-                        {
-                            chat::Attachment a;
-                            a.mime = "image/png";
-                            a.bytes = std::move(png);
-                            g_pendingAtts.push_back(std::move(a));
-                            added = true;
-                        }
-                        wicBmp->Release();
-                    }
-                    factory->Release();
-                }
-            }
-        }
-
-        ::CloseClipboard();
-        return added;
+        std::vector<unsigned char> png = platform::ClipboardImagePng();
+        if (png.empty()) return false;
+        chat::Attachment a;
+        a.mime = "image/png";
+        a.bytes = std::move(png);
+        g_pendingAtts.push_back(std::move(a));
+        return true;
     }
 
     // Reads an image file as-is (no re-encode) when its extension is one the
     // target protocols accept. Cap at 20 MB so a mis-dropped giant file never
     // stalls the UI.
-    bool AttachFromFile(const std::wstring& path)
+    bool AttachFromFile(const std::string& path)
     {
-        std::wstring lower = path;
-        for (auto& c : lower) c = (wchar_t)towlower(c);
-        auto ends = [&](const wchar_t* ext) -> bool {
-            size_t n = wcslen(ext);
+        std::string lower = path;
+        for (auto& c : lower) c = (char)tolower((unsigned char)c);
+        auto ends = [&](const char* ext) -> bool {
+            size_t n = strlen(ext);
             return lower.size() > n && lower.compare(lower.size() - n, n, ext) == 0;
         };
         std::string mime;
-        if      (ends(L".png"))                       mime = "image/png";
-        else if (ends(L".jpg") || ends(L".jpeg"))     mime = "image/jpeg";
-        else if (ends(L".webp"))                      mime = "image/webp";
-        else if (ends(L".gif"))                       mime = "image/gif";
+        if      (ends(".png"))                  mime = "image/png";
+        else if (ends(".jpg") || ends(".jpeg")) mime = "image/jpeg";
+        else if (ends(".webp"))                 mime = "image/webp";
+        else if (ends(".gif"))                  mime = "image/gif";
         else return false;
 
-        FILE* f = nullptr;
-        if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) return false;
-        fseek(f, 0, SEEK_END);
-        long n = ftell(f);
-        fseek(f, 0, SEEK_SET);
-        if (n <= 0 || n > 20 * 1024 * 1024) { fclose(f); return false; }
+        std::ifstream f(path, std::ios::binary | std::ios::ate);
+        if (!f) return false;
+        std::streamoff n = f.tellg();
+        if (n <= 0 || n > 20 * 1024 * 1024) return false;
+        f.seekg(0, std::ios::beg);
         chat::Attachment a;
         a.mime = std::move(mime);
         a.bytes.resize((size_t)n);
-        size_t rd = fread(a.bytes.data(), 1, (size_t)n, f);
-        fclose(f);
-        if (rd != (size_t)n) return false;
+        f.read((char*)a.bytes.data(), n);
+        if (!f) return false;
         g_pendingAtts.push_back(std::move(a));
         return true;
     }
@@ -1752,7 +2116,10 @@ namespace
     bool LessNode(const FileNode& a, const FileNode& b)
     {
         if (a.dir != b.dir) return a.dir;
-        return _stricmp(a.name.c_str(), b.name.c_str()) < 0;
+        std::string an = a.name, bn = b.name;
+        for (auto& c : an) c = (char)tolower((unsigned char)c);
+        for (auto& c : bn) c = (char)tolower((unsigned char)c);
+        return an < bn;
     }
 
     // Lists one folder. Folders that were open stay open and are re-read, so a
@@ -1761,22 +2128,19 @@ namespace
     {
         std::vector<FileNode> prev;
         prev.swap(n.kids);
-        WIN32_FIND_DATAW fd;
-        HANDLE h = ::FindFirstFileW((n.path + L"\\*").c_str(), &fd);
-        if (h != INVALID_HANDLE_VALUE)
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::directory_iterator(n.path, ec))
         {
-            do
-            {
-                std::wstring nm = fd.cFileName;
-                if (nm == L"." || nm == L".." || nm == L".git") continue;
-                if (fd.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) continue;
-                FileNode k;
-                k.path = n.path + L"\\" + nm;
-                k.name = Narrow(nm);
-                k.dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-                n.kids.push_back(k);
-            } while (n.kids.size() < 600 && ::FindNextFileW(h, &fd));
-            ::FindClose(h);
+            if (ec) break;
+            std::string nm = entry.path().filename().string();
+            if (nm.empty() || nm == "." || nm == ".." || nm == ".git") continue;
+            if (nm[0] == '.') continue;   // hidden on POSIX; .git already skipped
+            FileNode k;
+            k.path = entry.path().string();
+            k.name = nm;
+            k.dir = entry.is_directory();
+            n.kids.push_back(std::move(k));
+            if (n.kids.size() >= 600) break;
         }
         std::sort(n.kids.begin(), n.kids.end(), LessNode);
         for (auto& k : n.kids)
@@ -1813,7 +2177,7 @@ namespace
 
     // The tree. Clicking a folder opens it; clicking a file mentions it in the
     // composer as @path, relative to the working folder.
-    void FileRows(ImDrawList* dl, FileNode& n, int depth, float w, float a, const std::wstring& root)
+    void FileRows(ImDrawList* dl, FileNode& n, int depth, float w, float a, const std::string& root)
     {
         const Theme& t = theme();
         const float rh = 24.0f;
@@ -1848,12 +2212,12 @@ namespace
                 if (k.dir) { k.open = !k.open; if (k.open) LoadDir(k); }
                 else
                 {
-                    std::wstring rel = k.path.size() > root.size() ? k.path.substr(root.size()) : k.path;
-                    while (!rel.empty() && (rel[0] == L'\\' || rel[0] == L'/')) rel.erase(0, 1);
-                    for (auto& ch : rel) if (ch == L'\\') ch = L'/';
+                    std::string rel = k.path.size() > root.size() ? k.path.substr(root.size()) : k.path;
+                    while (!rel.empty() && (rel[0] == '\\' || rel[0] == '/')) rel.erase(0, 1);
+                    for (auto& ch : rel) if (ch == '\\') ch = '/';
                     size_t len = strlen(g_input);
                     bool gap = len == 0 || g_input[len - 1] == ' ' || g_input[len - 1] == '\n';
-                    ComposerSet(std::string(gap ? "" : " ") + "@" + Narrow(rel) + " ", true);
+                    ComposerSet(std::string(gap ? "" : " ") + "@" + rel + " ", true);
                 }
             }
             if (k.dir && k.open) FileRows(dl, k, depth + 1, w, a, root);
@@ -1865,7 +2229,7 @@ namespace
     {
         const Theme& t = theme();
         chat::State& st = chat::Get();
-        std::wstring root = Widen(st.cwd.c_str());
+        std::string root = st.cwd;
         if (g_rootFor != st.cwd)
         {
             g_root = FileNode();
@@ -2444,20 +2808,24 @@ void ui::Draw()
     if (g_boot < 0.0)
     {
         g_boot = ImGui::GetTime();
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < 4; i++)
         {
-            std::wstring exe;
+            std::string exe;
             g_installed[i] = chat::FindExe(chat::BackendExe(ToolBackend(i)), exe);
         }
         // 960x680 was the previous default, and it got saved without the user
         // ever resizing; read it as unset so the larger default applies.
         bool oldDefault = (g_set.chatW == 960 && g_set.chatH == 680);
         if (g_set.chatW > 0 && g_set.chatH > 0 && !oldDefault) ui::SetChatSize((float)g_set.chatW, (float)g_set.chatH);
+        // First install: the intro comes up over the launcher.
+        if (!g_set.introDone) { OpenIntro(0); g_introA = 1.0f; }
     }
-    if (g_set.tool < 0 || g_set.tool > 2) g_set.tool = 0;
+    if (g_set.tool < 0 || g_set.tool > 3) g_set.tool = 0;
     if (g_set.claudeModel < 0 || g_set.claudeModel >= (int)chat::ClaudeModels().size()) g_set.claudeModel = 0;
 
     chat::Pump();
+    warp::Pump();
+    HandleQuotaRotation();
     SyncModels();
 
     // Window growth: ~0.55s each way.
@@ -2493,14 +2861,23 @@ void ui::Draw()
         g_viewAlpha = 1.0f;
         TitleBar(dl, o, W);
 
-        // Launcher fades out over the first part of the growth, chat in over the last.
-        float la = 1.0f - Clamp01(g_expand * 2.2f);
+        // Launcher fades out over the first part of the growth, chat in over the last;
+        // the intro, when open, takes the launcher's place.
+        g_introA = theme().Animations ? Approach(g_introA, g_introOpen ? 1.0f : 0.0f, 9.0f, Dt()) : (g_introOpen ? 1.0f : 0.0f);
+        float la = (1.0f - Clamp01(g_expand * 2.2f)) * (1.0f - g_introA);
         float ca = EaseF(Ease::OutCubic, Clamp01((g_expand - 0.45f) / 0.55f));
         if (la > 0.001f)
         {
             g_viewAlpha = la;
-            ImGui::BeginDisabled(g_chatMode);
+            ImGui::BeginDisabled(g_chatMode || g_introOpen);
             LauncherView(dl, o, W, H);
+            ImGui::EndDisabled();
+        }
+        if (g_introA > 0.001f && !g_chatMode)
+        {
+            g_viewAlpha = 1.0f;
+            ImGui::BeginDisabled(!g_introOpen);
+            IntroView(dl, o, W, H, EaseF(Ease::OutCubic, g_introA));
             ImGui::EndDisabled();
         }
         if (ca > 0.001f)
@@ -2520,7 +2897,7 @@ void ui::Draw()
     Prompt();
 }
 
-void ui::OnFilesDropped(const std::vector<std::wstring>& paths)
+void ui::OnFilesDropped(const std::vector<std::string>& paths)
 {
     for (const auto& p : paths) AttachFromFile(p);
 }

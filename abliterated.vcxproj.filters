@@ -17,6 +17,34 @@
     <Filter Include="resources">
       <UniqueIdentifier>{b2000000-0000-0000-0000-000000000005}</UniqueIdentifier>
     </Filter>
+    <Filter Include="backend\warp">
+      <UniqueIdentifier>{b2000000-0000-0000-0000-000000000006}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="backend\platform">
+      <UniqueIdentifier>{b2000000-0000-0000-0000-000000000007}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="setup">
+      <UniqueIdentifier>{b2000000-0000-0000-0000-000000000008}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ClCompile Include="backend\warp\warp.cpp"><Filter>backend\warp</Filter></ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="backend\warp\warp.h"><Filter>backend\warp</Filter></ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="backend\platform\platform.cpp"><Filter>backend\platform</Filter></ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="backend\platform\platform.h"><Filter>backend\platform</Filter></ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="setup\setup.cpp"><Filter>setup</Filter></ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="setup\setup.h"><Filter>setup</Filter></ClInclude>
   </ItemGroup>
 
   <ItemGroup>
