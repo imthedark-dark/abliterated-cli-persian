@@ -203,6 +203,20 @@ try:
     check("native Enter completes the selected slash command",lambda:status().get("text")=="/history ")
     command(text="/h");key("Escape")
     check("native Escape dismisses slash commands without losing the draft",lambda:status().get("slashDismissed") and status().get("text")=="/h")
+    command(text="سلام فارسی");click(850,190)
+    native_text=accessible("Chat message").get_text_iface()
+    first=native_text.get_character_extents(0,Atspi.CoordType.SCREEN)
+    last=native_text.get_character_extents(3,Atspi.CoordType.SCREEN)
+    start_x,end_x=first.x+first.width,last.x
+    baseline=first.y+first.height//2
+    t.XTestFakeMotionEvent(display,-1,start_x,baseline,0)
+    t.XTestFakeButtonEvent(display,1,True,0);x.XFlush(display);pump(.1)
+    for step in range(1,11):
+        t.XTestFakeMotionEvent(display,-1,round(start_x+(end_x-start_x)*step/10),baseline,0)
+        x.XFlush(display);pump(.02)
+    t.XTestFakeButtonEvent(display,1,False,0);x.XFlush(display);pump(.1)
+    key("c",("Control_L",))
+    check("mouse drag selects and copies Persian text in logical order",lambda:clipboard.wait_for_text()=="سلام")
     command(text="متن تست")
     click(850,190);key("a",("Control_L",))
     ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).save(out/"native-selection.png")
