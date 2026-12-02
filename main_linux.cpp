@@ -10,6 +10,8 @@
 #include "chat/session.h"
 #include "backend/warp/warp.h"
 #include "backend/platform/platform.h"
+#include "src/i18n_helper.h"
+#include "src/ime_sdl.h"
 
 #include <SDL.h>
 #include <SDL_opengl.h>
@@ -31,6 +33,35 @@ static bool          g_running = true;
 static bool          g_closing = false;
 static float         g_alpha = 0.0f;
 static GLuint        g_blurTex = 0;
+static std::string   g_imePreedit;
+static int           g_imeCursor = 0, g_imeSelection = 0;
+static ImGuiID       g_imeOwner = 0;
+
+static void ProcessImeEvent(const SDL_Event& e)
+{
+    if (e.type == SDL_TEXTEDITING)
+    {
+        g_imePreedit = e.edit.text;
+        g_imeCursor = e.edit.start;
+        g_imeSelection = e.edit.length;
+        g_imeOwner = i18n::ActiveInputId();
+    }
+    else if (e.type == SDL_TEXTINPUT ||
+             (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST))
+        g_imePreedit.clear();
+}
+
+static void UpdateImeFocus()
+{
+    if (!g_imePreedit.empty() && g_imeOwner != i18n::ActiveInputId())
+    {
+        // Widget focus changes do not change SDL's window focus. Reset the
+        // native composition too, so its next commit cannot enter another field.
+        i18n::CancelImeComposition(SDL_GetKeyboardFocus());
+        g_imePreedit.clear();
+        g_imeOwner = 0;
+    }
+}
 
 static const int kW = 560, kH = 404;
 
@@ -49,22 +80,57 @@ static void SetWindowOpacity(float a)
 static ImFont* AddFont(const char* file, float size, const char* fallback)
 {
     ImGuiIO& io = ImGui::GetIO();
+    // ImGui keeps these pointers: ranges must outlive every loaded font.
+    static ImVector<ImWchar> ranges;
+    static const ImWchar persianRanges[] = {
+        0x0600, 0x06FF, 0xFB50, 0xFDFF, 0xFE70, 0xFEFF, 0
+    };
+    if (ranges.empty())
+    {
+        ImFontGlyphRangesBuilder builder;
+        builder.AddRanges(io.Fonts->GetGlyphRangesCyrillic());
+        builder.AddRanges(persianRanges);
+        builder.BuildRanges(&ranges);
+    }
     ImFontConfig cfg;
     cfg.RasterizerMultiply = 1.1f;
     std::string dir = platform::ExeDir();
     const char* up[] = { "", "..", "../..", "../../.." };
+    auto mergePersian = [&](ImFont* font) {
+        std::string path = platform::Join(dir, "Vazirmatn-Regular.ttf");
+        if (!platform::FileExists(path))
+            for (const char* u : up)
+            {
+                std::string base = u[0] ? platform::Join(dir, u) : dir;
+                std::string candidate = platform::Join(base, "assets/fonts/Vazirmatn-Regular.ttf");
+                if (platform::FileExists(candidate)) { path = candidate; break; }
+            }
+        if (platform::FileExists(path))
+        {
+            ImFontConfig persianCfg;
+            persianCfg.MergeMode = true;
+            persianCfg.DstFont = font;
+            persianCfg.RasterizerMultiply = cfg.RasterizerMultiply;
+            // Existing Latin/monospace glyphs retain their original font.
+            if (io.Fonts->AddFontFromFileTTF(path.c_str(), size, &persianCfg, persianRanges) &&
+                i18n::AttachFont(font, path.c_str(), size))
+                return font;
+        }
+        fprintf(stderr, "Persian font unavailable: %s\n", path.c_str());
+        return font;
+    };
     for (const char* u : up)
     {
         std::string base = u[0] ? platform::Join(dir, u) : dir;
         std::string path = platform::Join(platform::Join(base, "assets"), file);
         if (platform::FileExists(path))
         {
-            if (ImFont* f = io.Fonts->AddFontFromFileTTF(path.c_str(), size, &cfg)) return f;
+            if (ImFont* f = io.Fonts->AddFontFromFileTTF(path.c_str(), size, &cfg, ranges.Data)) return mergePersian(f);
         }
     }
     if (fallback && platform::FileExists(fallback))
-        if (ImFont* f = io.Fonts->AddFontFromFileTTF(fallback, size, &cfg)) return f;
-    return io.Fonts->AddFontDefault();
+        if (ImFont* f = io.Fonts->AddFontFromFileTTF(fallback, size, &cfg, ranges.Data)) return mergePersian(f);
+    return mergePersian(io.Fonts->AddFontDefault());
 }
 
 static void SettingsPath(std::string& out)
@@ -240,6 +306,8 @@ static void RenderFrame()
     ImGui::NewFrame();
     velo::NewFrame();
     ui::Draw();
+    UpdateImeFocus();
+    i18n::DrawImePreedit(g_imePreedit, g_imeCursor, g_imeSelection);
     ImGui::Render();
 
     int dw = 0, dh = 0;
@@ -282,6 +350,9 @@ static int Run(int argc, char** argv)
         if (strcmp(argv[i], "--frames") == 0 && i + 1 < argc) frameLimit = atoi(argv[i + 1]);
 
     SDL_SetHint(SDL_HINT_IME_SHOW_UI, "1");
+    // Render SDL_TEXTEDITING ourselves: native IBus preedit can be invisible
+    // on this SDL2/GNOME combination. Candidate UI remains enabled above.
+    SDL_SetHint(SDL_HINT_IME_INTERNAL_EDITING, "0");
     if (SDL_Init(SDL_INIT_VIDEO) != 0) return 1;
 
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
@@ -290,7 +361,7 @@ static int Run(int argc, char** argv)
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
     g_window = SDL_CreateWindow("abliterated.cli", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                kW, kH, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_BORDERLESS);
+                                kW, kH, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_RESIZABLE | SDL_WINDOW_BORDERLESS);
     if (!g_window) { SDL_Quit(); return 1; }
 
     std::string glsl = "#version 330 core";
@@ -349,6 +420,7 @@ static int Run(int argc, char** argv)
         SDL_Event e;
         while (SDL_PollEvent(&e))
         {
+            ProcessImeEvent(e);
             ImGui_ImplSDL2_ProcessEvent(&e);
             if (e.type == SDL_QUIT) g_running = false;
 
@@ -440,6 +512,7 @@ static int Run(int argc, char** argv)
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL2_Shutdown();
     ImGui::DestroyContext();
+    i18n::Shutdown();
     if (g_blurTex) { glDeleteTextures(1, &g_blurTex); g_blurTex = 0; }
     SDL_GL_DeleteContext(g_gl);
     SDL_DestroyWindow(g_window);

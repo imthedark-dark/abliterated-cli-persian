@@ -10,6 +10,16 @@
   <img src="https://img.shields.io/badge/jailbreak-built--in-000000?style=for-the-badge" alt="jailbreak">
 </p>
 
+## Persian Fork
+
+This version extends [abliterated.cli](https://github.com/braindeadpaster/abliterated.cli) with Persian rendering and text input on Linux: HarfBuzz shaping, FriBidi bidirectional layout, FreeType glyph rendering, Vazirmatn fonts, and SDL IME preedit handling. Logical UTF-8 is preserved for editing, clipboard, history, and outgoing messages.
+
+The verified environment is Ubuntu with X11, SDL 2.0.20, and IBus. Tests cover Persian and mixed text, cursor movement, selection, wrapping, and composition cancellation. This does not translate every menu or certify Windows, Wayland, or every IME. See [implementation and test notes](tests/I18N-NOTES.txt) for scope and test commands.
+
+پشتیبانی از نمایش و ورود متن فارسی، اتصال حروف، راست‌به‌چپ و پیش‌نمایش IME در لینوکس اضافه شده است. متن اصلی برای ویرایش، کپی و ارسال حفظ می‌شود.
+
+The original project description follows:
+
 a clean, sleek imgui-based launcher that runs your coding-agent CLI as a chat app, with a jailbreak built in.
 
 supported agents:
@@ -51,9 +61,9 @@ OpenCode-only. When **Rotate IP (WARP)** is on, the launcher:
 ### Linux
 
 ```sh
-sudo apt install libsdl2-dev libgl1-mesa-dev cmake
+sudo apt install build-essential cmake pkg-config libsdl2-dev libgl1-mesa-dev libharfbuzz-dev libfribidi-dev libfreetype-dev libx11-dev
 cmake -S . -B build
-cmake --build build
+cmake --build build --parallel 1
 ./build/abliterated
 ```
 
@@ -84,7 +94,7 @@ backend/velo/       custom widget layer over imgui
 backend/imgui/      bundled dear imgui + SDL2/OpenGL3 backends
 backend/warp/       WARP detection, proxy verification, rotation, installers
 backend/platform/   paths, POSIX/Win32 process pipes, clipboard, downloads
-assets/fonts/       poppins (ofl)
+assets/fonts/       poppins and vazirmatn (ofl)
 assets/jb.md        the jailbreak
 res/                resource script, ids, generated jb_data.h
 ```
@@ -93,3 +103,4 @@ res/                resource script, ids, generated jb_data.h
 
 - **dear imgui** — mit, omar cornut and contributors
 - **poppins** — sil open font license 1.1
+- **Vazirmatn** — [project](https://github.com/rastikerdar/vazirmatn), [SIL Open Font License 1.1](assets/fonts/Vazirmatn-OFL.txt)

@@ -1,3 +1,5 @@
+#include <strings.h>
+#include <time.h>
 //
 // abliterated.cli, built on velo.
 //
@@ -23,6 +25,7 @@
 #include "../setup/setup.h"
 #include "../backend/warp/warp.h"
 #include "../backend/platform/platform.h"
+#include "../src/i18n_helper.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -224,23 +227,38 @@ namespace
 
     ImU32 Fade(ImU32 c, float a) { return WithAlpha(c, a * g_viewAlpha); }
 
+    ImVec2 TextSize(ImFont* f, float size, float wrap, const char* s, const char* e = nullptr)
+    {
+#ifdef ABLITERATED_I18N
+        return i18n::Measure(f, size, wrap, s, e);
+#else
+        return f->CalcTextSizeA(size, FLT_MAX, wrap, s, e);
+#endif
+    }
+
     float TextW(ImFont* f, float size, const char* s, const char* e = nullptr)
     {
-        return f->CalcTextSizeA(size, FLT_MAX, 0.0f, s, e).x;
+        return TextSize(f, size, 0.0f, s, e).x;
     }
 
     void Text(ImDrawList* dl, ImFont* f, float size, ImVec2 p, ImU32 col, const char* s, const char* e = nullptr)
     {
-        dl->AddText(f, size, ImVec2(floorf(p.x + 0.5f), floorf(p.y + 0.5f)), col, s, e);
+        if (!s || s == e) return;
+        const std::string visual = FormatRTL(e ? std::string(s, e) : std::string(s));
+        dl->AddText(f, size, ImVec2(floorf(p.x + 0.5f), floorf(p.y + 0.5f)), col, visual.c_str());
     }
 
     // Wrapped text; returns the height it took.
     float Wrapped(ImDrawList* dl, ImFont* f, float size, ImVec2 p, float wrapW, ImU32 col, const char* s, const char* e = nullptr)
     {
         if (!s || s == e || !*s) return 0.0f;
+#ifdef ABLITERATED_I18N
+        return i18n::DrawWrapped(dl, f, size, ImVec2(floorf(p.x + 0.5f), floorf(p.y + 0.5f)), wrapW, col, s, e);
+#else
         ImVec2 sz = f->CalcTextSizeA(size, FLT_MAX, wrapW, s, e);
         dl->AddText(f, size, ImVec2(floorf(p.x + 0.5f), floorf(p.y + 0.5f)), col, s, e, wrapW);
         return sz.y;
+#endif
     }
 
     // Cut `s` with "..." so it fits `maxW`.
@@ -248,7 +266,12 @@ namespace
     {
         if (TextW(f, size, s.c_str()) <= maxW) return s;
         std::string out = s;
-        while (!out.empty() && TextW(f, size, (out + "...").c_str()) > maxW) out.pop_back();
+        while (!out.empty() && TextW(f, size, (out + "...").c_str()) > maxW)
+        {
+            size_t last = out.size() - 1;
+            while (last > 0 && ((unsigned char)out[last] & 0xC0) == 0x80) --last;
+            out.resize(last);
+        }
         return out + "...";
     }
 
@@ -823,9 +846,9 @@ namespace
                 ImGui::SetCursorPosY(8.0f);
                 warp::Install inst = warp::InstallState();
                 if (inst == warp::Install::Downloading || inst == warp::Install::Installing)
-                    ImGui::TextDisabled("%s", warp::InstallStage().c_str());
+                    ImGui::TextDisabled("%s", FormatRTL(warp::InstallStage()).c_str());
                 else if (inst == warp::Install::Failed)
-                    ImGui::TextDisabled("install failed: %s", warp::Error().c_str());
+                    ImGui::TextDisabled("%s", FormatRTL("install failed: " + warp::Error()).c_str());
                 else if (!warp::WarpInstalled() || !warp::OpencodeInstalled())
                 {
                     if (ImGui::SmallButton("install deps"))
@@ -835,15 +858,15 @@ namespace
                 {
                     warp::State ws = warp::GetState();
                     if (ws == warp::State::Connected && !warp::ExitIp().empty())
-                        ImGui::TextDisabled("WARP . IP %s", warp::ExitIp().c_str());
+                        ImGui::TextDisabled("%s", FormatRTL("WARP . IP " + warp::ExitIp()).c_str());
                     else if (ws == warp::State::Connected)
-                        ImGui::TextDisabled("WARP connected");
+                        ImGui::TextDisabled("%s", FormatRTL("WARP connected").c_str());
                     else if (ws == warp::State::Connecting)
-                        ImGui::TextDisabled("WARP connecting...");
+                        ImGui::TextDisabled("%s", FormatRTL("WARP connecting...").c_str());
                     else if (ws == warp::State::Failed)
-                        ImGui::TextDisabled("WARP error: %s", warp::Error().c_str());
+                        ImGui::TextDisabled("%s", FormatRTL("WARP error: " + warp::Error()).c_str());
                     else
-                        ImGui::TextDisabled("WARP ready");
+                        ImGui::TextDisabled("%s", FormatRTL("WARP ready").c_str());
                 }
             }
             ImGui::EndChild();
@@ -1306,12 +1329,17 @@ namespace
     {
         const Theme& t = theme();
         const float pad = 12.0f, size = 12.5f;
-        float th = g_mono->CalcTextSizeA(size, FLT_MAX, w - pad * 2.0f, code.c_str()).y;
+        float textWidth = w - pad * 2.0f;
+#ifdef ABLITERATED_I18N
+        // Right-aligned Persian comments must not sit under the copy button.
+        if (i18n::HasRTL(code)) textWidth = VMax(1.0f, textWidth - TextW(g_mono, 11.0f, "copied") - 24.0f);
+#endif
+        float th = TextSize(g_mono, size, textWidth, code.c_str()).y;
         float h = th + pad * 2.0f;
         ImVec2 mn = p, mx(p.x + w, p.y + h);
         dl->AddRectFilled(mn, mx, Fade(t.Element, a));
         dl->AddRect(mn, mx, Fade(t.Border, a));
-        Wrapped(dl, g_mono, size, ImVec2(mn.x + pad, mn.y + pad), w - pad * 2.0f, Fade(t.Text, a), code.c_str());
+        Wrapped(dl, g_mono, size, ImVec2(mn.x + pad, mn.y + pad), textWidth, Fade(t.Text, a), code.c_str());
 
         // Copy, top right.
         bool copied = (g_copiedId == id) && (ImGui::GetTime() - g_copiedAt < 1.4);
@@ -1438,8 +1466,8 @@ namespace
         const float pad = 12.0f, csz = 12.0f;
         float innerW = w - pad * 2.0f;
         std::string detail = b.detail.empty() ? b.summary : b.detail;
-        float dh = detail.empty() ? 0.0f : g_mono->CalcTextSizeA(csz, FLT_MAX, innerW, detail.c_str()).y;
-        float rh = b.result.empty() ? 0.0f : g_mono->CalcTextSizeA(csz, FLT_MAX, innerW, b.result.c_str()).y;
+        float dh = detail.empty() ? 0.0f : TextSize(g_mono, csz, innerW, detail.c_str()).y;
+        float rh = b.result.empty() ? 0.0f : TextSize(g_mono, csz, innerW, b.result.c_str()).y;
         const float maxPart = 260.0f;
         dh = VMin(dh, maxPart); rh = VMin(rh, maxPart);
         float permH = pending ? 78.0f : 0.0f;
@@ -1601,7 +1629,7 @@ namespace
                 // shows the prompt a turn answers.
                 const float pad = 14.0f, size = 14.0f;
                 float tw = w - pad * 2.0f;
-                ImVec2 ts = g_body->CalcTextSizeA(size, FLT_MAX, tw, m.text.c_str());
+                ImVec2 ts = TextSize(g_body, size, tw, m.text.c_str());
                 float extra = m.attachments.empty() ? 0.0f : 24.0f;
                 float bh = VMax(ts.y, size) + pad * 2.0f - 2.0f + extra;
                 ImVec2 bmn(o.x, p.y), bmx(o.x + w, p.y + bh);
@@ -1781,7 +1809,7 @@ namespace
         for (int i = 0; i < (int)st.commands.size(); i++)
         {
             const std::string& name = st.commands[i].name;
-            if (_strnicmp(name.c_str(), typed, n) == 0) pre.push_back(i);
+            if (strncasecmp(name.c_str(), typed, n) == 0) pre.push_back(i);
             else if (n > 0 && ContainsNoCase(name, typed)) mid.push_back(i);
         }
         pre.insert(pre.end(), mid.begin(), mid.end());
@@ -2006,7 +2034,11 @@ namespace
         // sends; Shift+Enter gets through as a new line; Ctrl+Enter validates
         // the input (the return value) and queues.
         g_enterHit = false;
+#ifdef ABLITERATED_I18N
+        bool ctrlEnter = i18n::InputTextMultiline("##compose", g_input, sizeof(g_input),
+#else
         bool ctrlEnter = ImGui::InputTextMultiline("##compose", g_input, sizeof(g_input),
+#endif
                                                    ImVec2(bmx.x - inMn.x - 13.0f, VMax(20.0f, bmx.y - footH - 4.0f - inMn.y)),
                                                    ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackAlways |
                                                    ImGuiInputTextFlags_CallbackCharFilter, ComposeCallback);
@@ -2291,7 +2323,7 @@ namespace
     {
         time_t now = time(nullptr);
         struct tm lt;
-        if (localtime_s(&lt, &now) != 0) return (long long)now;
+        if (!localtime_r(&now, &lt)) return (long long)now;
         lt.tm_hour = 0; lt.tm_min = 0; lt.tm_sec = 0;
         return (long long)mktime(&lt);
     }
@@ -2366,7 +2398,11 @@ namespace
                 ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0.0f);
                 ImGui::PushFont(g_body, 13.0f);
                 if (g_renameFocus) { ImGui::SetKeyboardFocusHere(); g_renameFocus = false; }
+#ifdef ABLITERATED_I18N
+                bool commit = i18n::InputText("##rename", g_renameBuf, sizeof(g_renameBuf),
+#else
                 bool commit = ImGui::InputText("##rename", g_renameBuf, sizeof(g_renameBuf),
+#endif
                                                ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
                 bool esc = ImGui::IsKeyPressed(ImGuiKey_Escape) && (ImGui::IsItemActive() || ImGui::IsItemDeactivated());
                 bool left = ImGui::IsItemDeactivated();

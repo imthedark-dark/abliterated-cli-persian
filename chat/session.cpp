@@ -1,3 +1,10 @@
+#ifndef _WIN32
+typedef unsigned short WORD;
+struct SYSTEMTIME { WORD wYear, wMonth, wDay, wHour, wMinute, wSecond, wMilliseconds; };
+struct FILETIME { unsigned int dwLowDateTime, dwHighDateTime; };
+union ULARGE_INTEGER { struct { unsigned int LowPart, HighPart; }; unsigned long long QuadPart; };
+inline bool SystemTimeToFileTime(const SYSTEMTIME*, FILETIME*) { return false; }
+#endif
 //
 // Coding-agent sessions over stdio. See session.h for the two protocols.
 
@@ -2123,7 +2130,7 @@ namespace chat
                     why = errTail.substr(from, e - from + 1);
                 }
                 char buf[64];
-                snprintf(buf, sizeof(buf), "%s exited (code %lu)", BackendName(g_s.backend), code);
+                snprintf(buf, sizeof(buf), "%s exited (code %d)", BackendName(g_s.backend), code);
                 Notice(why.empty() ? std::string(buf) : std::string(buf) + ": " + why, true);
             }
             g_s.revision++;

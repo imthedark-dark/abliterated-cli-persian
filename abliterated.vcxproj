@@ -133,9 +133,11 @@
   <!-- ================================================== backend: platform -->
   <ItemGroup>
     <ClCompile Include="backend\platform\platform.cpp" />
+    <ClCompile Include="backend\text\rtl.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="backend\platform\platform.h" />
+    <ClInclude Include="backend\text\rtl.h" />
   </ItemGroup>
 
   <!-- ================================================== backend: Dear ImGui -->

@@ -1,0 +1,82 @@
+Persian text integration (Linux / Dear ImGui 1.92.8)
+
+Build with system development packages:
+  sudo apt install libharfbuzz-dev libfribidi-dev libfreetype-dev libx11-dev
+  cmake -S . -B build
+  cmake --build build --parallel 1
+  ctest --test-dir build --output-on-failure
+
+Tests require the current Unix Makefiles build and an SDL/OpenGL display.
+They reuse the application's object files so ImGui is not compiled twice.
+They do not start a model agent, send messages, or control a real VPN.
+
+FormatRTL is a render-only bridge: HarfBuzz produces glyph IDs and positions,
+not Unicode letters. Supplementary private-use tokens encode those glyphs for
+our ImFontLoader; FreeType rasterizes them lazily in the normal ImGui atlas.
+AttachFont must be called for every ImFont used with FormatRTL. The font file
+is copied into the build directory by CMake. All ImGui units must use the same
+IMGUI_USE_WCHAR32 definition. Keep input, clipboard, history and outgoing text
+in their original logical UTF-8; never persist FormatRTL's output.
+
+See https://harfbuzz.github.io/shaping-and-shape-plans.html for the glyph-ID
+contract. The loader uses imgui_internal.h and must be rechecked when upgrading
+ImGui. Calls and caches belong to the UI thread. Shutdown follows destruction
+of the ImGui context.
+
+Wrapped text uses LayoutText/DrawWrapped: paragraph bidi levels are resolved
+before breaking logical lines; each line is shaped and then placed in visual
+order. Latin-only display paths retain existing font behavior. The shaping
+face is Vazirmatn Regular for Persian and mixed runs. Do not feed an already
+visual string into another bidi transform or native automatic wrapping.
+
+The editor retains native logical storage, filtering, undo and clipboard.
+Its presentation, visual arrow navigation, hit testing and selection geometry
+use the shaped layout. Ligature caret positions are interpolated per grapheme.
+Native Ctrl+word navigation remains logical. This does not localize English
+menu labels, mirror the complete UI, or certify every platform IME/accessibility
+path. Windows keeps its previous path unless the new build flag is enabled.
+
+Existing backend/text/rtl.* and other pre-existing working-tree changes were
+preserved; the Linux UI now uses src/i18n_helper.* rather than that dormant
+runtime-loaded engine.
+
+Opt-in system keyboard/IME test (X11 + the user's running IBus daemon):
+  python3 tests/run_system_ime_tests.py /absolute/path/to/test-output
+This is deliberately excluded from CTest: it temporarily focuses a visible
+test window, changes the keyboard layout and exercises the real SDL clipboard.
+It uses XTest key events, not ImGui/SDL text injection. Requires Python Pillow,
+IBus, xkbcomp, setxkbmap and libXtst, all present on the verified Ubuntu host.
+It restores the original XKB map, IBus engine, focus and clipboard on exit.
+Do not type or change clipboard contents while this interactive test runs.
+
+SDL_TEXTEDITING preedit is now drawn separately beside the caret. On this
+SDL 2.0.20/GNOME/IBus combination the native preedit popup was empty, so relying
+only on SDL_HINT_IME_SHOW_UI did not show pending text. The host requests
+editing events and draws an underlined, shaped preview with selection/caret;
+only SDL_TEXTINPUT commits enter the original logical buffer. Commit, cancel
+and window focus loss clear the preview. Candidate UI stays enabled.
+System tests verify the installed Persian XKB engine and IBus Unicode-compose
+path; they do not certify other IMEs, Wayland, Windows or physical keyboard
+hardware. Screenshots capture the actual visible test window.
+
+Follow-up fixes verified on the same host:
+- Soft-wrap boundaries use downstream caret affinity, making the next line reachable.
+- Plain Left/Right collapse a selection at its visual edge without an extra step.
+- Clicking Persian rename fields preserves native AutoSelectAll.
+- Preedit uses the active widget font/size, shaped advances and final scrolled caret.
+- Composition is bound to the active input ID and canceled when fields change.
+  SDL's engine Reset alone does not cancel this host's IBus Unicode/emoji panel.
+  src/ime_sdl.cpp additionally sends Escape to the application's OWN X11 window,
+  pumps it through the native IME, then removes any unconsumed Escape before
+  ImGui can revert a committed edit. It does not use global XTest or move focus.
+  libx11-dev was already installed; no library was built from source.
+
+To instrument the Linux host, i18n helper, native cancellation and system test:
+  I18N_SANITIZE=1 python3 tests/run_system_ime_tests.py /absolute/path/to/test-output
+Other application objects and system libraries retain their normal builds.
+The system suite also checks that IME Enter does not submit a field and that
+ordinary Enter still submits after a canceled composition.
+
+Upstream source consulted when diagnosing native cancellation:
+https://github.com/libsdl-org/SDL/blob/release-2.0.20/src/video/x11/SDL_x11keyboard.c
+https://github.com/ibus/ibus/blob/1.5.26/bus/inputcontext.c

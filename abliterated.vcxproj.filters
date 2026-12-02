@@ -36,6 +36,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="backend\platform\platform.cpp"><Filter>backend\platform</Filter></ClCompile>
+    <ClCompile Include="backend\text\rtl.cpp"><Filter>backend\text</Filter></ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="backend\platform\platform.h"><Filter>backend\platform</Filter></ClInclude>
