@@ -90,12 +90,16 @@ int main(int argc,char** argv)
     const std::string before=input;
     g_ime.Process(g_hwnd,WM_IME_STARTCOMPOSITION,0);
     Check(g_ime.Composing(),"composition starts");frame();
+    Check(g_ime.FilterKey(WM_KEYDOWN,VK_RETURN),"IME Enter withheld from editor");
+    Check(g_ime.FilterKey(WM_CHAR,'\r'),"IME Enter does not insert newline");
+    Check(g_ime.FilterKey(WM_KEYUP,VK_RETURN),"IME Enter release withheld");
     Check(g_ime.Composing() && std::string(input)==before,"preedit does not enter logical buffer");
     frame(2);frame();Check(!g_ime.Composing(),"field change cancels composition");
     g_ime.Process(g_hwnd,WM_IME_STARTCOMPOSITION,0);
     g_ime.Process(g_hwnd,WM_KILLFOCUS,0);Check(!g_ime.Composing(),"focus loss cancels composition");
     g_ime.Process(g_hwnd,WM_IME_STARTCOMPOSITION,0);
     g_ime.Process(g_hwnd,WM_IME_COMPOSITION,GCS_RESULTSTR);Check(!g_ime.Composing(),"result ends composition state");
+    Check(!g_ime.FilterKey(WM_KEYDOWN,VK_RETURN),"normal Enter reaches editor after composition");
     frame(1);frame();ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter,true);frame();
     Check(submitted,"normal Enter still submits");
     ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter,false);frame();

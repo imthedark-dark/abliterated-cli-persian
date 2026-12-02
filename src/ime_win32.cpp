@@ -4,6 +4,18 @@
 
 namespace i18n
 {
+    bool Win32Ime::FilterKey(UINT message, WPARAM key)
+    {
+        if (message == WM_KEYDOWN && key == VK_RETURN && (composing || consumedEnter))
+            return consumedEnter = true;
+        if (message == WM_KEYUP && key == VK_RETURN && consumedEnter)
+        {
+            consumedEnter = false;
+            return true;
+        }
+        return message == WM_CHAR && (key == '\r' || key == '\n') && (composing || consumedEnter);
+    }
+
     void Win32Ime::Cancel(HWND window)
     {
         const bool pending = composing;
@@ -34,7 +46,10 @@ namespace i18n
             owner = 0;
         }
         if (message == WM_KILLFOCUS || message == WM_INPUTLANGCHANGE || message == WM_DESTROY)
+        {
             Cancel(window);
+            consumedEnter = false;
+        }
     }
 
     void Win32Ime::UpdateFocus(HWND window)

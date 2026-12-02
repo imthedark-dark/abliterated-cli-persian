@@ -34,7 +34,8 @@ Its presentation, visual arrow navigation, hit testing and selection geometry
 use the shaped layout. Ligature caret positions are interpolated per grapheme.
 Native Ctrl+word navigation remains logical. This does not localize English
 menu labels, mirror the complete UI, or certify every platform IME/accessibility
-path. Windows keeps its previous path unless the new build flag is enabled.
+path. Windows enables the shared engine through CMake and the Visual Studio wrapper.
+See WINDOWS.md for its native IME path and verification scope.
 
 Existing backend/text/rtl.* and other pre-existing working-tree changes were
 preserved; the Linux UI now uses src/i18n_helper.* rather than that dormant

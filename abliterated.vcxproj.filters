@@ -57,6 +57,10 @@
 
   <ItemGroup>
     <ClCompile Include="main.cpp" />
+    <ClCompile Include="src\i18n_helper.cpp" />
+    <ClCompile Include="src\ime_win32.cpp" />
+    <ClInclude Include="src\i18n_helper.h" />
+    <ClInclude Include="src\ime_win32.h" />
     <ClCompile Include="ui\ui.cpp"><Filter>ui</Filter></ClCompile>
     <ClCompile Include="backend\velo\velo_core.cpp"><Filter>backend\velo</Filter></ClCompile>
     <ClCompile Include="backend\velo\velo_controls.cpp"><Filter>backend\velo</Filter></ClCompile>

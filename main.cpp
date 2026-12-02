@@ -353,6 +353,7 @@ static void RenderFrame();
 static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     g_ime.Process(hWnd, msg, lParam);
+    if (g_ime.FilterKey(msg, wParam)) return ::DefWindowProcW(hWnd, msg, wParam, lParam);
     if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
         return true;
 

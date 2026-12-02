@@ -104,7 +104,6 @@ configure_file(assets/fonts/Vazirmatn-Regular.ttf
 include(CTest)
 if(BUILD_TESTING AND WIN32)
     add_executable(windows_i18n_tests tests/windows_i18n_tests.cpp res/abliterated.rc)
-    add_dependencies(windows_i18n_tests abliterated)
     target_link_libraries(windows_i18n_tests PRIVATE windows_common)
     add_test(NAME windows_persian_input COMMAND windows_i18n_tests
         "${CMAKE_CURRENT_BINARY_DIR}/windows-persian.ppm")

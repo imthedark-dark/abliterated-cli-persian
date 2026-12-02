@@ -31,7 +31,7 @@ jobs:
       - name: Configure and build native Windows application
         run: |
           cmake -S . -B build-windows -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build build-windows --parallel 2
+          cmake --build build-windows --parallel 2 -- -k 0
       - name: Test native Win32 input and D3D11 rendering
         run: ctest --test-dir build-windows --output-on-failure
       - name: Package executable, DLLs, fonts, licenses and original icons

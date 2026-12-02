@@ -2323,7 +2323,11 @@ namespace
     {
         time_t now = time(nullptr);
         struct tm lt;
+#ifdef _WIN32
+        if (localtime_s(&lt, &now) != 0) return (long long)now;
+#else
         if (!localtime_r(&now, &lt)) return (long long)now;
+#endif
         lt.tm_hour = 0; lt.tm_min = 0; lt.tm_sec = 0;
         return (long long)mktime(&lt);
     }
