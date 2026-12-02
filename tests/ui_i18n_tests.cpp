@@ -278,10 +278,17 @@ int main(int argc, char** argv)
     g_quotaHandled=false;HandleQuotaRotation();
     test_warp::state=warp::State::Connected;test_warp::ip="192.0.2.2";
     g_input=u8"پیش‌نویس من";g_pendingAtts={chat::Attachment{{1,2,3},"image/png"}};
+    g_queue={{u8"اول English",{chat::Attachment{{4,5,6},"image/png"}}},{u8"دوم",{}}};
     HandleQuotaRotation();
     warpCheck(test_chat::starts==1 && test_chat::options.resumeId=="fixture-session","changed IP resumes the original session");
     warpCheck(test_chat::options.ocProxyUrl=="http://127.0.0.1:40000","resumed OpenCode is explicitly routed through WARP");
     warpCheck(g_input==u8"پیش‌نویس من" && g_pendingAtts.size()==1,"quota recovery preserves the unsent draft and attachments");
+    warpCheck(g_queue.size()==2 && g_queue[0].text==u8"اول English" && g_queue[0].atts.size()==1 &&
+        g_queue[0].atts[0].bytes==std::vector<unsigned char>({4,5,6}) && g_queue[1].text==u8"دوم",
+        "quota recovery preserves queued prompt order and attachment contents");
+    const int resumed=test_chat::starts;
+    for(int i=0;i<100;++i)HandleQuotaRotation();
+    warpCheck(test_chat::starts==resumed,"repeated UI frames cannot resume the same recovery twice");
     st.backend=chat::Backend::Claude;st.quotaHit=true;g_quotaHandled=false;int before=test_warp::rotations;
     HandleQuotaRotation();warpCheck(test_warp::rotations==before,"quota rotation remains OpenCode-only");
     printf("warp_automatic_checks=%d\n",warpChecks);

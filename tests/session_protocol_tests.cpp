@@ -28,6 +28,13 @@ static int Agent(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "--capture-output") {
         std::cout << "stdout" << std::flush;std::cerr << "stderr" << std::flush;return 7;
     }
+    if (argc > 1 && std::string(argv[1]) == "--capture-closed-pipes") {
+        fclose(stdout);fclose(stderr);
+        std::this_thread::sleep_for(std::chrono::seconds(5));return 0;
+    }
+    if (argc > 1 && std::string(argv[1]) == "--capture-large") {
+        std::cout << std::string(256*1024,'x') << std::flush;return 0;
+    }
     std::string name = fs::path(argv[0]).stem().string();
     std::string trace = std::getenv("ABL_TEST_TRACE") ? std::getenv("ABL_TEST_TRACE") : "";
     std::ofstream capture(trace, std::ios::app);
@@ -153,6 +160,11 @@ int main(int argc,char** argv) {
     Check(platform::RunCapture(platform::QuoteArg(platform::ExePath())+" --capture-output",captured,2000)==7 &&
           captured.find("stdout")!=std::string::npos && captured.find("stderr")!=std::string::npos,
           "command capture preserves stdout stderr and exit status");
+    captureStart=NowMs();
+    Check(platform::RunCapture(platform::QuoteArg(platform::ExePath())+" --capture-closed-pipes",captured,150)==-1 && NowMs()-captureStart<1800,
+          "closing output pipes cannot bypass the process timeout");
+    Check(platform::RunCapture(platform::QuoteArg(platform::ExePath())+" --capture-large",captured,5000)==0 && captured==std::string(256*1024,'x'),
+          "output larger than the pipe buffer drains without loss or deadlock");
     Check(IsoToUnixSec("2026-12-02T10:07:00.123Z")==1796206020,"UTC history timestamp on Linux and Windows");
     Check(IsoToUnixSec("invalid")==0,"invalid history timestamp is rejected");
     std::string overlay;
@@ -232,14 +244,47 @@ int main(int argc,char** argv) {
             Pump();Check(g_s.quotaHit,"simulated provider quota on stderr triggers the rotation signal");
             {std::lock_guard<std::mutex> lock(g_p->m);g_p->errTail.clear();}
             g_s.quotaHit=false;
-            const auto oldLog=g_logPath;const auto oldOffset=g_logOffset;
+            for (const char* harmless : {"INFO quota remaining: 100", "INFO rate limit policy loaded", "usage limit: disabled", "ERROR disk quota exceeded"}) {
+                {std::lock_guard<std::mutex> lock(g_p->m);g_p->errTail=harmless;}
+                Pump();Check(!g_s.quotaHit,"ordinary quota configuration and disk failures do not rotate the network");
+                g_s.quotaHit=false;
+            }
+            for (const char* failure : {"AI.Error.QuotaExceeded: Free usage limit reached", "ERROR rate_limit_exceeded", "ERROR: Rate limit reached", "ERROR insufficient_quota"}) {
+                {std::lock_guard<std::mutex> lock(g_p->m);g_p->errTail=failure;}
+                Pump();Check(g_s.quotaHit,"explicit provider limit errors remain detectable");
+                g_s.quotaHit=false;
+            }
+            {std::lock_guard<std::mutex> lock(g_p->m);g_p->errTail="ERROR Free us";}
+            Pump();Check(!g_s.quotaHit,"incomplete stderr error does not trigger prematurely");
+            {std::lock_guard<std::mutex> lock(g_p->m);g_p->errTail+="age limit reached";}
+            Pump();Check(g_s.quotaHit,"stderr error split between reads remains detectable");
+            {std::lock_guard<std::mutex> lock(g_p->m);g_p->errTail.clear();}
+            g_s.quotaHit=false;
+            const auto oldLog=g_logPath;const auto oldOffset=g_logOffset;const auto oldCarry=g_logCarry;
+            g_logCarry.clear();
             g_logPath=(root/"quota-fixture.log").string();
             std::ofstream(g_logPath)<<"old Free usage limit reached\n";
             g_logOffset=(long long)fs::file_size(g_logPath);Pump();
             Check(!g_s.quotaHit,"quota messages from before launch are ignored");
             std::ofstream(g_logPath,std::ios::app)<<"AI.Error.QuotaExceeded: Free usage limit reached\n";
             Pump();Check(g_s.quotaHit,"new provider log quota triggers the same rotation signal");
-            g_logPath=oldLog;g_logOffset=oldOffset;
+            g_s.quotaHit=false;
+            std::ofstream(g_logPath,std::ios::app)<<"INFO quota remaining: 100\n";
+            Pump();Check(!g_s.quotaHit,"informational log quota does not trigger recovery");
+            g_s.quotaHit=false;
+            std::ofstream(g_logPath,std::ios::app)<<"ERROR Free us";
+            Pump();Check(!g_s.quotaHit,"partial log error waits for the rest of its text");
+            std::ofstream(g_logPath,std::ios::app)<<"age limit reached\n";
+            Pump();Check(g_s.quotaHit,"log error split across two frames is not lost");
+            g_s.quotaHit=false;
+            std::ofstream(g_logPath,std::ios::trunc)<<"ERROR Free usage limit reached\n";
+            Pump();Check(g_s.quotaHit,"truncated log is scanned again from its beginning");
+            g_s.quotaHit=false;
+            std::ofstream(g_logPath,std::ios::app)<<std::string(200000,'x')<<"\nINFO quota remaining: 100\n";
+            Pump();Check(!g_s.quotaHit && g_logOffset==(long long)fs::file_size(g_logPath),"large informational logs are drained without a false quota error");
+            std::ofstream(g_logPath,std::ios::app)<<std::string(16380,'x')<<"\nERROR rate_limit_exceeded\n";
+            Pump();Check(g_s.quotaHit,"error crossing a log read buffer is found within the same frame");
+            g_logPath=oldLog;g_logOffset=oldOffset;g_logCarry=oldCarry;
         }
         if(backend==Backend::Antigravity) Check(trace.find("\\\"append\\\"")==std::string::npos&&trace.find("\"append\":")!=std::string::npos,"Antigravity session gets appended metadata");
         if(backend==Backend::DeepSeek) {

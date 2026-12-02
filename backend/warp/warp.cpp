@@ -17,6 +17,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cctype>
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "ws2_32.lib")
+#endif
+#else
+#include <arpa/inet.h>
+#endif
 
 namespace warp
 {
@@ -147,6 +156,13 @@ namespace warp
             }
             if ((mode != "on" && mode != "plus") || ip.empty() || ip.size() > 64 ||
                 ip.find_first_not_of("0123456789abcdefABCDEF:.") != std::string::npos)
+                return {};
+            unsigned char address[16];
+#ifdef _WIN32
+            if (InetPtonA(AF_INET, ip.c_str(), address) != 1 && InetPtonA(AF_INET6, ip.c_str(), address) != 1)
+#else
+            if (inet_pton(AF_INET, ip.c_str(), address) != 1 && inet_pton(AF_INET6, ip.c_str(), address) != 1)
+#endif
                 return {};
             return ip;
         }

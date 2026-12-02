@@ -78,7 +78,7 @@ if(WIN32)
         UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
     target_link_libraries(persian_dependencies INTERFACE
         d3d11 dxgi d3dcompiler user32 gdi32 shell32 dwmapi ole32 uuid
-        windowscodecs winhttp imm32 Threads::Threads)
+        windowscodecs winhttp imm32 ws2_32 Threads::Threads)
     target_link_libraries(windows_common PUBLIC persian_dependencies)
     target_link_libraries(windows_ui PUBLIC persian_dependencies)
     if(MINGW)

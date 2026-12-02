@@ -103,6 +103,57 @@ namespace chat
         // the same way opencode2.txt's :check_quota does.
         std::string g_logPath;
         long long   g_logOffset = 0;
+        std::string g_logCarry;
+
+        bool ProviderQuotaFailure(const std::string& text)
+        {
+            std::string low; low.reserve(text.size());
+            for (unsigned char c : text) low += (char)std::tolower(c);
+            size_t at = 0;
+            while (at < low.size())
+            {
+                const size_t end = low.find('\n', at);
+                const std::string line = low.substr(at, end == std::string::npos ? end : end - at);
+                // A filesystem quota is unrelated to a provider/network limit.
+                if (line.find("disk quota") == std::string::npos)
+                    for (const char* failure : {"quotaexceeded", "quota_exceeded", "insufficient_quota",
+                         "quota exceeded", "quota exhausted", "quota reached", "usage limit reached",
+                         "usage limit exceeded", "rate_limit_exceeded", "ratelimiterror",
+                         "rate limit reached", "rate limit exceeded", "rate limit hit", "too many requests"})
+                        if (line.find(failure) != std::string::npos) return true;
+                if (end == std::string::npos) break;
+                at = end + 1;
+            }
+            return false;
+        }
+
+        bool ReadQuotaLog()
+        {
+            std::ifstream f(g_logPath, std::ios::binary);
+            if (!f) return false;
+            f.seekg(0, std::ios::end);
+            const long long size = (long long)f.tellg();
+            if (size < 0) return false;
+            if (size < g_logOffset) { g_logOffset = 0; g_logCarry.clear(); }
+            f.seekg(g_logOffset);
+            // Scan this snapshot in bounded chunks, retaining split errors.
+            // Do not defer unread bytes: this may be the child's final Pump.
+            char chunk[16384];
+            while (g_logOffset < size && f)
+            {
+                f.read(chunk, (std::streamsize)std::min<long long>(sizeof(chunk), size - g_logOffset));
+                const auto got = f.gcount();
+                if (got <= 0) break;
+                g_logOffset += got;
+                std::string text = g_logCarry;
+                text.append(chunk, (size_t)got);
+                const auto newline = text.find_last_of('\n');
+                const size_t lineStart = newline == std::string::npos ? 0 : newline + 1;
+                g_logCarry = text.substr(std::max(lineStart, text.size() > 256 ? text.size() - 256 : 0));
+                if (ProviderQuotaFailure(text)) { g_logCarry.clear(); return true; }
+            }
+            return false;
+        }
 
         std::string Narrow(const std::wstring& w) { return platform::Narrow(w); }
         std::wstring Widen(const std::string& s) { return platform::Widen(s); }
@@ -1554,6 +1605,7 @@ namespace chat
         {
             g_logPath = platform::Join(platform::HomeDir(), ".local/share/opencode/log/opencode.log");
             g_logOffset = 0;
+            g_logCarry.clear();
             std::error_code ec;
             auto sz = std::filesystem::file_size(g_logPath, ec);
             if (!ec) g_logOffset = (long long)sz;
@@ -2179,51 +2231,18 @@ namespace chat
 
         // OpenCode-only: a quota-exhaustion message on stderr sets quotaHit.
         // The UI watches it to offer / auto-trigger an IP rotation + resume.
-        if (!g_s.quotaHit && g_s.backend == Backend::OpenCode && !errTail.empty())
+        if (!g_s.quotaHit && g_s.backend == Backend::OpenCode && ProviderQuotaFailure(errTail))
         {
-            std::string low; low.reserve(errTail.size());
-            for (char c : errTail) low += (char)tolower((unsigned char)c);
-            if (low.find("free usage limit") != std::string::npos ||
-                low.find("usage limit")      != std::string::npos ||
-                low.find("quota")            != std::string::npos ||
-                low.find("rate limit")       != std::string::npos)
-            {
-                g_s.quotaHit = true;
-                g_s.revision++;
-            }
+            g_s.quotaHit = true;
+            g_s.revision++;
         }
 
         // OpenCode writes quota failures to its own log even when the CLI exits
         // quietly. Read only the bytes appended since launch.
-        if (!g_s.quotaHit && g_s.backend == Backend::OpenCode && !g_logPath.empty())
+        if (!g_s.quotaHit && g_s.backend == Backend::OpenCode && !g_logPath.empty() && ReadQuotaLog())
         {
-            std::ifstream f(g_logPath, std::ios::binary);
-            if (f)
-            {
-                f.seekg(0, std::ios::end);
-                long long size = (long long)f.tellg();
-                if (size > g_logOffset)
-                {
-                    f.seekg(g_logOffset);
-                    std::string chunk((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-                    g_logOffset = size;
-                    std::string low;
-                    low.reserve(chunk.size());
-                    for (char c : chunk) low += (char)tolower((unsigned char)c);
-                    if (low.find("free usage limit") != std::string::npos ||
-                        low.find("usage limit")      != std::string::npos ||
-                        low.find("quota")            != std::string::npos ||
-                        low.find("rate limit")       != std::string::npos)
-                    {
-                        g_s.quotaHit = true;
-                        g_s.revision++;
-                    }
-                }
-                else if (size < g_logOffset)
-                {
-                    g_logOffset = size;
-                }
-            }
+            g_s.quotaHit = true;
+            g_s.revision++;
         }
 
         if (g_closePending && (g_dropDone || NowMs() - g_stopTick > 1500))
