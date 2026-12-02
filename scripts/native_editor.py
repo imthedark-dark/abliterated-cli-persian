@@ -28,6 +28,7 @@ class Editor:
         self.setting = False
         self.preedit = ""
         self.shortcuts = {}
+        self.fullscreen = False
         # A GTK toplevel keeps its standard AT-SPI root. The host reparents its
         # X window before mapping it, so it appears only inside the chat.
         # GtkPlug alone would require an ATK socket in the non-GTK host.
@@ -137,6 +138,7 @@ class Editor:
             self.setting = False
         elif packet["type"] == "configure":
             self.view.set_editable(packet["editable"])
+            self.fullscreen = packet.get("fullscreen", False)
             self.shortcuts = packet.get("shortcuts", self.shortcuts)
             self.plug.set_size_request(max(1, packet["width"]), max(1, packet["height"]))
             self.plug.show_all()
@@ -170,6 +172,14 @@ class Editor:
             self.action("paste-image")
 
     def key(self, _view, event):
+        if event.keyval == Gdk.KEY_F11:
+            self.action("fullscreen")
+            return True
+        if event.keyval == Gdk.KEY_Escape and self.fullscreen:
+            if self.view.im_context_filter_keypress(event) or self.preedit:
+                return True
+            self.action("exit-fullscreen")
+            return True
         ctrl = bool(event.state & Gdk.ModifierType.CONTROL_MASK)
         shift = bool(event.state & Gdk.ModifierType.SHIFT_MASK)
         alt = bool(event.state & (Gdk.ModifierType.MOD1_MASK | Gdk.ModifierType.SUPER_MASK))

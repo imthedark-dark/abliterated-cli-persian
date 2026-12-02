@@ -122,12 +122,19 @@ namespace
         std::vector<FriBidiCharType> types;
         std::vector<FriBidiLevel> levels;
         std::vector<hb_script_t> scripts;
+        std::vector<bool> insideIsolate;
         FriBidiParType base = FRIBIDI_PAR_ON;
         explicit Paragraph(std::vector<Character> c) : chars(std::move(c))
         {
             for (const auto& ch : chars) cps.push_back(ch.cp == '\t' ? ' ' : ch.cp);
             size_t n = cps.size();
-            types.resize(n); levels.resize(n); scripts.resize(n);
+            types.resize(n); levels.resize(n); scripts.resize(n); insideIsolate.resize(n);
+            int depth = 0;
+            for (size_t i = 0; i < n; ++i) {
+                if (cps[i] >= 0x2066 && cps[i] <= 0x2068) ++depth;
+                else if (cps[i] == 0x2069 && depth > 0) --depth;
+                insideIsolate[i] = depth > 0;
+            }
             if (!n) return;
             std::vector<FriBidiBracketType> brackets(n);
             fribidi_get_bidi_types(cps.data(), (int)n, types.data());
@@ -243,7 +250,9 @@ namespace
     bool BreakAfter(const Paragraph& p, int i)
     {
         uint32_t cp = p.cps[i];
-        return cp == ' ' || cp == '\t' || cp == '-';
+        // Keep short isolated code/labels together. Oversized spans still use
+        // the grapheme-safe hard-wrap path in LayoutText.
+        return !p.insideIsolate[i] && (cp == ' ' || cp == '\t' || cp == '-');
     }
 
     bool ClusterBoundary(const Paragraph& p, int end)

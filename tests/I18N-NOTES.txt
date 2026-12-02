@@ -142,3 +142,20 @@ GNOME/Mutter repaint regression:
   desktop with Yaru-dark, using the agent-free fixture; no user clipboard or
   keyboard layout was changed. This is not a live agent-response test.
 - GDK API contract: https://docs.gtk.org/gdk3-x11/method.X11Window.set_frame_sync_enabled.html
+
+Linux window controls and mixed prose follow-up (2026-12-02):
+- src/window_sdl.* delegates edge/corner resizing to the window manager. Only
+  launcher/chat transitions request a preferred size; render frames no longer
+  overwrite maximize, fullscreen, snap or user resize geometry.
+- Titlebar controls act on release so resizing cannot invalidate an outstanding
+  captured mouse press. F11/Esc also travel from the embedded GTK editor.
+- Agent-free real-desktop verification (requires a running X11 window manager):
+    python3 tests/run_i18n_tests.py build unused native
+    python3 tests/run_window_tests.py /absolute/path/to/window-evidence
+  This uses only its own fixture; it never changes clipboard or keyboard layout.
+- tests/prose_i18n_tests.cpp renders the actual Prose path at two widths and
+  checks inline-code direction, Latin punctuation order, short isolated spans,
+  long-span wrapping, incomplete streamed code, and original-text preservation.
+  It runs under CTest on Linux and Windows. Inline isolates exist only in the
+  display copy. Persian bullet/number/quote decorations follow paragraph direction.
+- Directional-isolate semantics: https://unicode.org/reports/tr9/#Explicit_Directional_Isolates

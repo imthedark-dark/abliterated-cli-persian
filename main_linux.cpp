@@ -4,6 +4,7 @@
 //
 #include "imgui.h"
 #include "src/native_composer.h"
+#include "src/window_sdl.h"
 #include "imgui_impl_sdl2.h"
 #include "imgui_impl_opengl3.h"
 #include "velo.h"
@@ -271,36 +272,9 @@ static bool HostPickFolder(char* out, int outSize)
 }
 
 // ---------------------------------------------------------------- window
-struct ResizeState
-{
-    bool active = false;
-    int dir = 0;         // bit 1 left, 2 right, 4 top, 8 bottom
-    int startW = 0, startH = 0, startX = 0, startY = 0;
-    int startMouseX = 0, startMouseY = 0;
-};
-static ResizeState g_resize;
-static bool g_drag = false;
-static int g_dragOffX = 0, g_dragOffY = 0;
-static bool g_selfResize = false;
-
 static void RenderFrame()
 {
-    // Follow the size the UI asks for, around the current centre.
-    float tw = 0.0f, th = 0.0f;
-    ui::WindowSize(&tw, &th);
-    int ww = 0, wh = 0;
-    SDL_GetWindowSize(g_window, &ww, &wh);
-    if (!g_resize.active && ((int)tw != ww || (int)th != wh))
-    {
-        int px = 0, py = 0;
-        SDL_GetWindowPosition(g_window, &px, &py);
-        int nx = px + (ww - (int)tw) / 2;
-        int ny = py + (wh - (int)th) / 2;
-        g_selfResize = true;
-        SDL_SetWindowSize(g_window, (int)tw, (int)th);
-        SDL_SetWindowPosition(g_window, nx, ny);
-        g_selfResize = false;
-    }
+    window_sdl::Sync();
 
     ImGui_ImplOpenGL3_NewFrame();
     ImGui_ImplSDL2_NewFrame();
@@ -324,28 +298,6 @@ static void RenderFrame()
     SDL_GL_SwapWindow(g_window);
 }
 
-static void ApplyResize(int mx, int my)
-{
-    if (!g_resize.active) return;
-    int dx = mx - g_resize.startMouseX;
-    int dy = my - g_resize.startMouseY;
-    int w = g_resize.startW, h = g_resize.startH;
-    int x = g_resize.startX, y = g_resize.startY;
-    if (g_resize.dir & 1) { w -= dx; x += dx; }
-    if (g_resize.dir & 2) { w += dx; }
-    if (g_resize.dir & 4) { h -= dy; y += dy; }
-    if (g_resize.dir & 8) { h += dy; }
-    float minW = 0, minH = 0;
-    ui::MinChatSize(&minW, &minH);
-    if (w < (int)minW) { if (g_resize.dir & 1) x -= (int)minW - w; w = (int)minW; }
-    if (h < (int)minH) { if (g_resize.dir & 4) y -= (int)minH - h; h = (int)minH; }
-    g_selfResize = true;
-    SDL_SetWindowSize(g_window, w, h);
-    SDL_SetWindowPosition(g_window, x, y);
-    g_selfResize = false;
-    ui::SetChatSize((float)w, (float)h);
-}
-
 static int Run(int argc, char** argv)
 {
     int frameLimit = 0;
@@ -364,7 +316,7 @@ static int Run(int argc, char** argv)
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
 
     g_window = SDL_CreateWindow("abliterated.cli", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                kW, kH, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_RESIZABLE | SDL_WINDOW_BORDERLESS);
+                                kW, kH, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_BORDERLESS);
     if (!g_window) { SDL_Quit(); return 1; }
 
     std::string glsl = "#version 330 core";
@@ -414,11 +366,16 @@ static int Run(int argc, char** argv)
     ui::Host host;
     host.Minimize = HostMinimize;
     host.Close = HostClose;
+    host.ToggleMaximize = window_sdl::ToggleMaximize;
+    host.ToggleFullscreen = window_sdl::ToggleFullscreen;
+    host.IsMaximized = window_sdl::IsMaximized;
+    host.IsFullscreen = window_sdl::IsFullscreen;
     host.OpenUrl = HostOpenUrl;
     host.PickFolder = HostPickFolder;
     native_composer::Init(g_window);
     host.Compose = native_composer::Draw;
     ui::SetHost(host);
+    window_sdl::Init(g_window);
 
     int frame = 0;
     while (g_running)
@@ -431,63 +388,12 @@ static int Run(int argc, char** argv)
             ImGui_ImplSDL2_ProcessEvent(&e);
             if (e.type == SDL_QUIT) g_running = false;
 
-            if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_RESIZED && !g_selfResize)
-            {
-                if (ui::Resizable())
-                {
-                    ui::SetChatSize((float)e.window.data1, (float)e.window.data2);
-                }
-            }
+            window_sdl::ProcessEvent(e, !g_imePreedit.empty());
             if (e.type == SDL_DROPFILE)
             {
                 std::vector<std::string> paths = { e.drop.file ? e.drop.file : "" };
                 ui::OnFilesDropped(paths);
                 if (e.drop.file) SDL_free(e.drop.file);
-            }
-            if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT)
-            {
-                int mx = e.button.x, my = e.button.y;
-                if (ui::Resizable())
-                {
-                    int ww = 0, wh = 0;
-                    SDL_GetWindowSize(g_window, &ww, &wh);
-                    const int b = 6;
-                    int dir = 0;
-                    if (mx < b) dir |= 1;
-                    if (mx >= ww - b) dir |= 2;
-                    if (my < b) dir |= 4;
-                    if (my >= wh - b) dir |= 8;
-                    if (dir)
-                    {
-                        g_resize.active = true;
-                        g_resize.dir = dir;
-                        g_resize.startW = ww;
-                        g_resize.startH = wh;
-                        SDL_GetWindowPosition(g_window, &g_resize.startX, &g_resize.startY);
-                        g_resize.startMouseX = mx;
-                        g_resize.startMouseY = my;
-                        continue;
-                    }
-                }
-                if (ui::HitTestCaption((float)mx, (float)my))
-                {
-                    g_drag = true;
-                    int px = 0, py = 0;
-                    SDL_GetWindowPosition(g_window, &px, &py);
-                    g_dragOffX = px - mx;
-                    g_dragOffY = py - my;
-                }
-            }
-            if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT)
-            {
-                g_resize.active = false;
-                g_drag = false;
-            }
-            if (e.type == SDL_MOUSEMOTION)
-            {
-                if (g_resize.active) ApplyResize(e.motion.x, e.motion.y);
-                else if (g_drag)
-                    SDL_SetWindowPosition(g_window, e.motion.x + g_dragOffX, e.motion.y + g_dragOffY);
             }
         }
         if (!g_running) break;
@@ -501,6 +407,7 @@ static int Run(int argc, char** argv)
         SetWindowOpacity(g_alpha < 0.0f ? 0.0f : g_alpha);
 
         RenderFrame();
+        window_sdl::UpdateCursor();
 
         frame++;
         if (frameLimit > 0 && frame >= frameLimit) break;
@@ -516,6 +423,7 @@ static int Run(int argc, char** argv)
     }
 
     SaveSettings();
+    window_sdl::Shutdown();
     native_composer::Shutdown();
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL2_Shutdown();

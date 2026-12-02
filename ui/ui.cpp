@@ -515,9 +515,10 @@ namespace
     {
         const Theme& t = theme();
         ImGui::SetCursorScreenPos(mn);
-        ImGui::InvisibleButton(id, ImVec2(mx.x - mn.x, mx.y - mn.y));
+        // Change the native geometry only after release: changing it on press
+        // can invalidate SDL's captured pointer position before button-up.
+        bool clicked = ImGui::InvisibleButton(id, ImVec2(mx.x - mn.x, mx.y - mn.y));
         bool hov = ImGui::IsItemHovered();
-        bool clicked = ImGui::IsItemClicked(ImGuiMouseButton_Left);
         char hid[48]; snprintf(hid, sizeof(hid), "%s##hot", id);
         float hot = Anim(ImGui::GetID(hid), hov ? 1.0f : 0.0f, 16.0f);
         ImGui::GetWindowDrawList()->AddRectFilled(mn, mx, Fade(invertOnHover ? t.Accent : t.ElementHover, a * hot));
@@ -555,12 +556,17 @@ namespace
         // Window buttons: square, full bar height. Close inverts to white. In the
         // chat a Back button joins them on the left.
         const float bw = 40.0f;
-        int count = g_chatMode ? 3 : 2;
+        int kinds[5], count = 0;
+        if (g_chatMode) kinds[count++] = 0;
+        if (g_host.ToggleFullscreen) kinds[count++] = 4;
+        kinds[count++] = 1;
+        if (g_host.ToggleMaximize) kinds[count++] = 3;
+        kinds[count++] = 2;
         g_barButtonsLeft = o.x + W - bw * count;
         g_barBottom = o.y + kBarH;
         for (int i = 0; i < count; i++)
         {
-            int kind = (count == 3) ? i : i + 1;       // 0 back, 1 minimise, 2 close
+            int kind = kinds[i]; // back, minimise, close, maximise, fullscreen
             ImVec2 mn(o.x + W - bw * (count - i), o.y), mx(mn.x + bw, o.y + kBarH - 1.0f);
             char id[24]; snprintf(id, sizeof(id), "##bar%d", kind);
             float hot = 0.0f;
@@ -578,6 +584,30 @@ namespace
             {
                 dl->AddLine(ImVec2(c.x - 5.0f, c.y + 0.5f), ImVec2(c.x + 5.0f, c.y + 0.5f), Fade(ic, a), 1.2f);
                 if (clicked && g_host.Minimize) g_host.Minimize();
+            }
+            else if (kind == 3)
+            {
+                bool restore = (g_host.IsMaximized && g_host.IsMaximized()) ||
+                               (g_host.IsFullscreen && g_host.IsFullscreen());
+                if (restore) {
+                    dl->AddRect(ImVec2(c.x-2,c.y-5), ImVec2(c.x+5,c.y+2), Fade(ic,a));
+                    dl->AddRect(ImVec2(c.x-5,c.y-2), ImVec2(c.x+2,c.y+5), Fade(ic,a));
+                } else dl->AddRect(ImVec2(c.x-5,c.y-5), ImVec2(c.x+5,c.y+5), Fade(ic,a));
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip(restore ? "Restore window" : "Maximize");
+                if (clicked) g_host.ToggleMaximize();
+            }
+            else if (kind == 4)
+            {
+                bool full = g_host.IsFullscreen && g_host.IsFullscreen();
+                for (int sx : {-1,1}) for (int sy : {-1,1})
+                {
+                    float corner = full ? 2.0f : 6.0f, tip = full ? 6.0f : 2.0f;
+                    ImVec2 q(c.x+sx*corner,c.y+sy*corner);
+                    dl->AddLine(q,ImVec2(c.x+sx*tip,q.y),Fade(ic,a));
+                    dl->AddLine(q,ImVec2(q.x,c.y+sy*tip),Fade(ic,a));
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip(full ? "Exit fullscreen (F11 / Esc)" : "Fullscreen (F11)");
+                if (clicked) g_host.ToggleFullscreen();
             }
             else
             {
@@ -1310,19 +1340,45 @@ namespace
         return Glyph::Wrench;
     }
 
-    // Markdown-lite: headings, bullets, quotes and fenced code blocks. Inline
-    // markers (**bold**, `code`) are stripped rather than styled.
+    // Directional isolates are render-only. Inline code must not change the
+    // paragraph direction or pull adjacent punctuation into its Latin run.
+    // Unicode UAX #9 section 2.4: https://unicode.org/reports/tr9/#Explicit_Directional_Isolates
     std::string CleanInline(const std::string& s)
     {
-        std::string o;
-        o.reserve(s.size());
-        for (size_t i = 0; i < s.size(); i++)
+        std::string out;
+        out.reserve(s.size());
+        bool isolate = false;
+#ifdef ABLITERATED_I18N
+        isolate = i18n::HasRTL(s);
+#endif
+        for (size_t i = 0; i < s.size();)
         {
-            if (s[i] == '`') continue;
-            if ((s[i] == '*' || s[i] == '_') && i + 1 < s.size() && s[i + 1] == s[i]) { i++; continue; }
-            o += s[i];
+            if (s[i] == '`')
+            {
+                size_t length = 1;
+                while (i + length < s.size() && s[i + length] == '`') ++length;
+                const std::string delimiter(length, '`');
+                size_t begin = i + length, end = begin;
+                while ((end = s.find(delimiter, end)) != std::string::npos)
+                {
+                    if ((end == 0 || s[end-1] != '`') &&
+                        (end + length == s.size() || s[end+length] != '`')) break;
+                    ++end;
+                }
+                // During streaming, close the display isolate at the line end.
+                const bool closed = end != std::string::npos;
+                if (!closed) end = s.size();
+                if (isolate) out += "\xE2\x81\xA8"; // FSI
+                out.append(s, begin, end - begin);
+                if (isolate) out += "\xE2\x81\xA9"; // PDI
+                i = closed ? end + length : end;
+                continue;
+            }
+            if ((s[i] == '*' || s[i] == '_') && i + 1 < s.size() && s[i+1] == s[i])
+            { i += 2; continue; }
+            out += s[i++];
         }
-        return o;
+        return out;
     }
 
     float CodeBlock(ImDrawList* dl, ImVec2 p, float w, const std::string& code, float a, ImGuiID id)
@@ -1361,7 +1417,7 @@ namespace
     {
         const Theme& t = theme();
         float y = p.y;
-        const float size = 14.0f, lineGap = 5.0f;
+        const float size = 15.0f, lineGap = 5.0f;
         size_t i = 0;
         int codeIndex = 0;
         bool first = true;
@@ -1398,6 +1454,8 @@ namespace
             ImFont* f = g_body;
             float sz = size;
             float indent = 0.0f;
+            std::string marker;
+            bool quote = false;
             ImU32 col = Fade(t.Text, a);
             std::string body = line;
 
@@ -1411,14 +1469,14 @@ namespace
             }
             else if (body.size() > 2 && (body[0] == '-' || body[0] == '*') && body[1] == ' ')
             {
-                Text(dl, g_body, size, ImVec2(p.x + 4.0f, y), col, "\xE2\x80\xA2");
+                marker = "\xE2\x80\xA2";
                 indent = 18.0f;
                 body = body.substr(2);
             }
             else if (body.size() > 2 && body[0] == '>' && body[1] == ' ')
             {
                 body = body.substr(2);
-                indent = 14.0f;
+                indent = 14.0f; quote = true;
                 col = Fade(t.TextInactive, a);
             }
             else
@@ -1428,16 +1486,28 @@ namespace
                 while (d < body.size() && body[d] >= '0' && body[d] <= '9') d++;
                 if (d > 0 && d + 1 < body.size() && body[d] == '.' && body[d + 1] == ' ')
                 {
-                    std::string num = body.substr(0, d + 1);
-                    Text(dl, g_body, size, ImVec2(p.x, y), Fade(t.TextInactive, a), num.c_str());
-                    indent = 22.0f;
+                    marker = body.substr(0, d + 1);
+                    indent = VMax(22.0f, TextW(g_body, size, marker.c_str()) + 8.0f);
                     body = body.substr(d + 2);
                 }
             }
 
             std::string clean = CleanInline(body);
-            float h = Wrapped(dl, f, sz, ImVec2(p.x + indent, y), w - indent, col, clean.c_str());
-            if (indent == 14.0f) dl->AddRectFilled(ImVec2(p.x + 2.0f, y), ImVec2(p.x + 4.0f, y + h), Fade(t.Border, a));
+            bool rtl = false;
+#ifdef ABLITERATED_I18N
+            if (i18n::Ready() && i18n::HasRTL(clean))
+                rtl = i18n::LayoutText(clean, sz, w - indent)->lines.front().rtl;
+#endif
+            if (!marker.empty())
+            {
+                float mx = rtl ? p.x + w - TextW(g_body, size, marker.c_str()) - 4.0f : p.x;
+                Text(dl, g_body, size, ImVec2(mx, y), col, marker.c_str());
+            }
+            float h = Wrapped(dl, f, sz, ImVec2(p.x + (rtl ? 0.0f : indent), y), w - indent, col, clean.c_str());
+            if (quote) {
+                float qx = rtl ? p.x + w - 4.0f : p.x + 2.0f;
+                dl->AddRectFilled(ImVec2(qx, y), ImVec2(qx + 2.0f, y + h), Fade(t.Border, a));
+            }
             y += h + lineGap;
             first = false;
             if (nl >= text.size()) break;
@@ -2105,6 +2175,9 @@ namespace
         if (native)
         {
             g_focusInput = false; g_pendingSet = false;
+            if (g_host.ToggleFullscreen && (nativeEvents.fullscreen ||
+                (nativeEvents.exitFullscreen && g_host.IsFullscreen && g_host.IsFullscreen())))
+                g_host.ToggleFullscreen();
             wasActive = nativeEvents.active;
         }
 
@@ -2938,6 +3011,23 @@ void ui::SetFonts(ImFont* body, ImFont* mono, ImFont* monoTitle, ImFont* semibol
 }
 void ui::SetBlur(ImTextureID tex, ImVec2) { g_blur = tex; }
 
+namespace { ImVec2 g_launcherSize = kLauncherSize; }
+bool ui::IsChatView() { return g_chatMode; }
+void ui::PreferredWindowSize(float* w, float* h)
+{
+    ImVec2 size = g_chatMode ? g_chatSize : g_launcherSize;
+    *w = size.x; *h = size.y;
+}
+void ui::MinWindowSize(float* w, float* h)
+{
+    ImVec2 size = g_chatMode ? kChatMin : kLauncherSize;
+    *w = size.x; *h = size.y;
+}
+void ui::SetWindowSize(float w, float h)
+{
+    if (g_chatMode) SetChatSize(w,h);
+    else g_launcherSize = ImVec2(VMax(kLauncherSize.x,w), VMax(kLauncherSize.y,h));
+}
 bool ui::Resizable() { return g_chatMode && g_expand >= 1.0f; }
 
 void ui::SetChatSize(float w, float h)

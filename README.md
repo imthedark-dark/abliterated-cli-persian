@@ -28,6 +28,8 @@ The verified environment is Ubuntu with X11, SDL 2.0.20, and IBus. Tests cover P
 
 On Linux/X11, the composer embeds a standard GTK/GtkSourceView editor **inside the chat window**. It uses the system clipboard, native editing menu, IBus input, primary-selection/middle-click paste, and AT-SPI accessibility. Ctrl+A/C/V/X/Z work with the Persian layout too. Drafts grow dynamically instead of stopping at 8 KiB. Enter sends; Shift+Enter inserts a newline. Windows and Linux environments without the native runtime retain the resizable ImGui editor. Right-click a displayed message to open a selectable text snapshot, or use **Copy all** there. Drafts in ended sessions remain readable and copyable.
 
+Linux window controls include minimize, maximize/restore and fullscreen. Drag the edges/corners to resize either view; double-click the title bar to maximize/restore. **F11** toggles fullscreen and **Esc** leaves it, including while the native editor has focus. Mixed Persian/English prose isolates inline code, aligns Persian list markers and quotes on the right, and keeps short code expressions together when wrapping.
+
 ### معرفی فارسی
 
 <div dir="rtl">
@@ -45,6 +47,8 @@ On Linux/X11, the composer embeds a standard GTK/GtkSourceView editor **inside t
 آزمایش‌ها در اوبونتو با X11، نسخهٔ ۲٫۰٫۲۰ کتابخانهٔ SDL و IBus انجام شده‌اند. این نسخه همهٔ منوهای انگلیسی را ترجمه نمی‌کند و پشتیبانی از Wayland و تمام روش‌های ورود متن تأیید نشده است. جزئیات نسخهٔ ویندوز در [راهنمای ویندوز](WINDOWS.md) آمده است. جزئیات در [یادداشت‌های پیاده‌سازی و آزمون](tests/I18N-NOTES.txt) آمده است.
 
 در لینوکس با محیط نمایش X11، کادر استاندارد ویرایش متن **داخل همان صفحهٔ چت** قرار دارد؛ کلیپ‌بورد، منوی راست‌کلیک، روش ورود متن، چسباندن با دکمهٔ وسط ماوس و دسترس‌پذیری از امکانات استاندارد لینوکس استفاده می‌کنند. میان‌برهای ویرایش با صفحه‌کلید فارسی نیز کار می‌کنند و محدودیت قبلیِ حدود ۸ کیلوبایت برداشته شده است. کلید ورود پیام را می‌فرستد و نگه‌داشتن شیفت همراه آن خط تازه می‌سازد. برای انتخاب متن پیام‌های قبلی، روی پیام راست‌کلیک کنید. پیش‌نویس جلسهٔ پایان‌یافته نیز قابل خواندن و کپی است. در ویندوز یا نبودن پیش‌نیازهای کادر استاندارد، ویرایشگر داخلی با ظرفیت متغیر استفاده می‌شود.
+
+کنترل پنجرهٔ لینوکس شامل کوچک‌کردن، بزرگ‌کردن و بازگرداندن اندازه، و تمام‌صفحه است. لبه‌ها و گوشه‌ها را برای تغییر اندازه بکشید؛ دوبار کلیک روی نوار بالا پنجره را بزرگ می‌کند یا به اندازهٔ قبلی برمی‌گرداند. کلید <bdi>F11</bdi> حالت تمام‌صفحه را تغییر می‌دهد و کلید <bdi>Esc</bdi> از آن خارج می‌شود؛ این میان‌برها داخل کادر نوشتن نیز کار می‌کنند. در پاسخ‌های ترکیبی، عبارت‌های کد از جهت جملهٔ اطراف مستقل‌اند و شماره‌ها و نشانه‌های فهرست فارسی در سمت راست قرار می‌گیرند.
 
 </div>
 

@@ -1,4 +1,5 @@
 #include "native_composer.h"
+#include "window_sdl.h"
 #include "../backend/platform/platform.h"
 #include "../chat/json.h"
 #include <SDL.h>
@@ -71,6 +72,8 @@ namespace native_composer
                     if (key == "up") pending.up = true;
                     if (key == "down") pending.down = true;
                     if (key == "escape") pending.escape = true;
+                    if (key == "fullscreen") pending.fullscreen = true;
+                    if (key == "exit-fullscreen") pending.exitFullscreen = true;
                 }
                 else if (type == "files")
                 {
@@ -180,7 +183,7 @@ namespace native_composer
             Send("{\"type\":\"set\",\"epoch\":" + std::to_string(epoch) + ",\"text\":" + json::Quote(text) + "}");
         }
         else if (remotePending) { text = mirrored = remote; remotePending = false; }
-        std::string next = "{\"type\":\"configure\",\"editable\":" + std::string(editable ? "true" : "false") +
+        std::string next = "{\"type\":\"configure\",\"fullscreen\":" + std::string(window_sdl::IsFullscreen() ? "true" : "false") + ",\"editable\":" + std::string(editable ? "true" : "false") +
                            ",\"width\":" + std::to_string(int(size.x)) + ",\"height\":" + std::to_string(int(size.y)) +
                            ",\"shortcuts\":" + shortcuts + "}";
         if (next != configuration)

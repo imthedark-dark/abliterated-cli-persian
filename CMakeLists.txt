@@ -47,7 +47,7 @@ if(WIN32)
     add_executable(abliterated WIN32 main.cpp res/abliterated.rc)
     target_link_libraries(abliterated PRIVATE windows_common windows_ui)
 else()
-    add_executable(abliterated ${COMMON_SOURCES} main_linux.cpp src/ime_sdl.cpp src/native_composer.cpp
+    add_executable(abliterated ${COMMON_SOURCES} main_linux.cpp src/ime_sdl.cpp src/native_composer.cpp src/window_sdl.cpp
         backend/imgui/imgui_impl_sdl2.cpp backend/imgui/imgui_impl_opengl3.cpp)
     configure_file(scripts/native_editor.py ${CMAKE_CURRENT_BINARY_DIR}/native_editor.py COPYONLY)
 endif()
@@ -115,13 +115,17 @@ if(BUILD_TESTING AND WIN32)
     set_tests_properties(windows_persian_input PROPERTIES TIMEOUT 90)
     add_executable(shared_i18n_tests tests/i18n_tests.cpp)
     target_link_libraries(shared_i18n_tests PRIVATE windows_common)
+    add_executable(prose_i18n_tests tests/prose_i18n_tests.cpp res/abliterated.rc)
+    target_link_libraries(prose_i18n_tests PRIVATE windows_common)
+    add_test(NAME persian_prose COMMAND prose_i18n_tests
+        "${CMAKE_CURRENT_BINARY_DIR}/Vazirmatn-Regular.ttf" "${CMAKE_CURRENT_BINARY_DIR}/prose-persian.ppm")
     add_executable(shared_ui_tests tests/ui_i18n_tests.cpp res/abliterated.rc)
     target_link_libraries(shared_ui_tests PRIVATE windows_common)
     add_test(NAME persian_text_and_input COMMAND shared_i18n_tests
         "${CMAKE_CURRENT_BINARY_DIR}/Vazirmatn-Regular.ttf" "${CMAKE_CURRENT_BINARY_DIR}/shared-persian.ppm")
     add_test(NAME persian_real_ui COMMAND shared_ui_tests
         "${CMAKE_CURRENT_BINARY_DIR}/Vazirmatn-Regular.ttf" "${CMAKE_CURRENT_BINARY_DIR}/shared-ui.ppm")
-    set_tests_properties(persian_text_and_input persian_real_ui PROPERTIES TIMEOUT 90)
+    set_tests_properties(persian_text_and_input persian_real_ui persian_prose PROPERTIES TIMEOUT 90)
 elseif(BUILD_TESTING)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
@@ -131,6 +135,9 @@ elseif(BUILD_TESTING)
         add_test(NAME persian_ui
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_i18n_tests.py
                     ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_BINARY_DIR}/ui-i18n-test.ppm ui)
-        set_tests_properties(persian_text_and_input persian_ui PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+        add_test(NAME persian_prose
+            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/run_i18n_tests.py
+                    ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_BINARY_DIR}/prose-persian.ppm prose)
+        set_tests_properties(persian_text_and_input persian_ui persian_prose PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
     endif()
 endif()

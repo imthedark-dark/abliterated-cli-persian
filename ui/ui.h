@@ -19,11 +19,15 @@ namespace ui
     struct ComposerEvents
     {
         bool active = false, send = false, queue = false, pasteImage = false;
-        bool up = false, down = false, escape = false;
+        bool up = false, down = false, escape = false, fullscreen = false, exitFullscreen = false;
     };
     struct Host
     {
         void (*Minimize)() = nullptr;
+        void (*ToggleMaximize)() = nullptr;
+        void (*ToggleFullscreen)() = nullptr;
+        bool (*IsMaximized)() = nullptr;
+        bool (*IsFullscreen)() = nullptr;
         void (*Close)() = nullptr;
         void (*OpenUrl)(const char* url) = nullptr;
         // Folder picker; writes a UTF-8 path and returns true if one was chosen.
@@ -71,6 +75,11 @@ namespace ui
     // The client size the UI wants this frame. It animates between the launcher
     // and the chat; the host resizes the window to match, around its centre.
     void WindowSize(float* w, float* h);
+    // Linux follows native window geometry; preferred sizes apply only when changing views.
+    bool IsChatView();
+    void PreferredWindowSize(float* w, float* h);
+    void MinWindowSize(float* w, float* h);
+    void SetWindowSize(float w, float h);
 
     // The open chat can be resized by its edges. While Resizable() the host
     // reports user resizes through SetChatSize(); the launcher stays fixed.
