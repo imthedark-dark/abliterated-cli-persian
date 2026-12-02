@@ -135,7 +135,7 @@ int main(int argc, char** argv)
     if(argc>2) Check(renderer.Save(argv[2]),"rendered frame saved");
     char input[1024]=u8"سلام";
     ImGuiID inputId=0;
-    bool isActive=false;
+    bool isActive=false, imeViewportValid=true;
     ImVec2 inputOrigin;
     float inputWidth=0;
     auto frame=[&](bool focus=false,bool single=false,bool autoSelect=false) {
@@ -155,6 +155,7 @@ int main(int argc, char** argv)
                                               (autoSelect ? ImGuiInputTextFlags_AutoSelectAll : 0))
                               : i18n::InputTextMultiline(label,input,sizeof(input),ImVec2(600,160),0);
         isActive=ImGui::IsItemActive();
+        imeViewportValid &= !isActive || GImGui->PlatformImeData.ViewportId==ImGui::GetMainViewport()->ID;
         ImGui::End();ImGui::Render();
         renderer.Render();
         return committed;
@@ -231,6 +232,7 @@ int main(int argc, char** argv)
     Check(state && state->HasSelection() && std::abs(state->GetSelectionEnd()-state->GetSelectionStart())==(int)std::strlen(input),
           "clicking rename preserves AutoSelectAll for Persian");
     ImGui::GetIO().AddMouseButtonEvent(0,false);frame(false,true,true);
+    Check(imeViewportValid,"active shaped editor always identifies the IME viewport");
     Check(renderer.Healthy(),"composer native rendering");
     renderer.ShutdownBackends();ImGui::DestroyContext();i18n::Shutdown();
     std::printf("checks=%d failures=%d\n",checks,failures);

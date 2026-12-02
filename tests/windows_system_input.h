@@ -8,7 +8,7 @@ static void TestSystemInput(Frame frame, char* input, char* second, ImGuiID& id,
     const HKL previous=GetKeyboardLayout(0);
     const HWND foreground=GetForegroundWindow();
     const std::string clipboardBefore=ImGui::GetClipboardText();
-    const HKL persian=LoadKeyboardLayoutW(L"00000429",0);
+    const HKL persian=LoadKeyboardLayoutW(L"00050429",0);
     const HKL english=LoadKeyboardLayoutW(L"00000409",0);
     Check(persian && english,"system: Persian and English keyboard layouts available");
     SetForegroundWindow(g_hwnd);SetFocus(g_hwnd);frame(1);frame();frame();
@@ -53,7 +53,7 @@ static void TestSystemInput(Frame frame, char* input, char* second, ImGuiID& id,
     {
         layout(english);clear();Check(!*input,"system: Ctrl+A and Backspace clear input");
         layout(persian);text(L"سلام");Check(std::string(input)==u8"سلام","system: Persian keyboard typing");
-        text(L" می‌روم");Check(std::string(input)==u8"سلام می‌روم","system: keyboard ZWNJ");
+        text(L" می‌روم");fprintf(stderr,"ZWNJ actual: %s\n",input);Check(std::string(input)==u8"سلام می‌روم","system: keyboard ZWNJ");
         text(L" ۱۲۳");Check(std::string(input)==u8"سلام می‌روم ۱۲۳","system: Persian digits");
         layout(english);text(L" abc 123");
         const std::string mixed=u8"سلام می‌روم ۱۲۳ abc 123";
@@ -101,7 +101,12 @@ static void TestSystemInput(Frame frame, char* input, char* second, ImGuiID& id,
     Check(inputOK,"system: all scan codes delivered to the intended foreground window");
     int count=GetKeyboardLayoutList(0,nullptr), imeCount=0;
     std::vector<HKL> layouts(count);GetKeyboardLayoutList(count,layouts.data());
-    for(auto h:layouts)if(ImmIsIME(h))++imeCount;
+    for(auto h:layouts) {
+        wchar_t description[256]{};ImmGetDescriptionW(h,description,256);
+        char utf8[1024]{};WideCharToMultiByte(CP_UTF8,0,description,-1,utf8,sizeof(utf8),nullptr,nullptr);
+        printf("layout=%p imm_ime=%d description=%s\n",(void*)h,(int)ImmIsIME(h),utf8);
+        if(ImmIsIME(h))++imeCount;
+    }
     printf("native_ime_engine_test=NOT_RUN loaded_imm_ime_layouts=%d; lifecycle checks are synthetic\n",imeCount);
     ActivateKeyboardLayout(previous,0);ImGui::SetClipboardText(clipboardBefore.c_str());
     if(foreground && foreground!=g_hwnd)SetForegroundWindow(foreground);

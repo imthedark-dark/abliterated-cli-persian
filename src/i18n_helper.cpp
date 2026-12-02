@@ -628,6 +628,9 @@ namespace i18n
             GImGui->PlatformImeData.InputPos=ImVec2(content.x+std::clamp(caret.x-scrollX,0.0f,width),
                 content.y+std::clamp(caret.y-scroll,0.0f,std::max(0.0f,height-size)));
             GImGui->PlatformImeData.InputLineHeight=size;
+            // InputText may not emit native IME data on its activation frame.
+            // Any shaped-caret update must still identify the owning viewport.
+            GImGui->PlatformImeData.ViewportId=ImGui::GetWindowViewport()->ID;
             imeFont=drawingFont; imeFontSize=size;
         }
         ImDrawList* draw = ImGui::GetWindowDrawList();
