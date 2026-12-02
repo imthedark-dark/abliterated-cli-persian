@@ -22,6 +22,8 @@ This is a Persian-support derivative of **abliterated.cli**. **The maintainer of
 
 **[Persian version repository](https://github.com/imthedark-dark/abliterated-cli-persian)**
 
+**[Download the Windows x64 Persian preview](https://github.com/imthedark-dark/abliterated-cli-persian/releases/tag/windows-v0.1.0-persian)** — extract the complete ZIP before running.
+
 The verified environment is Ubuntu with X11, SDL 2.0.20, and IBus. Tests cover Persian and mixed text, cursor movement, selection, wrapping, and composition cancellation. This does not translate every menu or certify Wayland or every IME. Windows build and verification details are documented separately in [WINDOWS.md](WINDOWS.md). See [implementation and test notes](tests/I18N-NOTES.txt) for scope and test commands.
 
 ### معرفی فارسی
@@ -35,6 +37,8 @@ The verified environment is Ubuntu with X11, SDL 2.0.20, and IBus. Tests cover P
 این نسخه را [imthedark-dark](https://github.com/imthedark-dark) برای افزودن پشتیبانی از نمایش و ورود متن فارسی در لینوکس و ویندوز توسعه داده است: اتصال صحیح حروف، چیدمان راست‌به‌چپ، نمایش متن ترکیبی فارسی و انگلیسی، فونت وزیرمتن و پیش‌نمایش متن هنگام ورود با IME. متن اصلی برای ویرایش، کپی، تاریخچه و ارسال حفظ می‌شود.
 
 **[مشاهدهٔ مخزن نسخهٔ فارسی](https://github.com/imthedark-dark/abliterated-cli-persian)**
+
+**[دریافت پیش‌انتشار فارسی ویندوز](https://github.com/imthedark-dark/abliterated-cli-persian/releases/tag/windows-v0.1.0-persian)** — پیش از اجرا، تمام فایل فشرده را استخراج کنید.
 
 آزمایش‌ها در اوبونتو با X11، نسخهٔ ۲٫۰٫۲۰ کتابخانهٔ SDL و IBus انجام شده‌اند. این نسخه همهٔ منوهای انگلیسی را ترجمه نمی‌کند و پشتیبانی از Wayland و تمام روش‌های ورود متن تأیید نشده است. جزئیات نسخهٔ ویندوز در [راهنمای ویندوز](WINDOWS.md) آمده است. جزئیات در [یادداشت‌های پیاده‌سازی و آزمون](tests/I18N-NOTES.txt) آمده است.
 

@@ -123,5 +123,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          sha256sum release-assets/*.zip > release-assets/SHA256SUMS.txt
+          (cd release-assets && sha256sum *.zip > SHA256SUMS.txt)
           gh release create "$GITHUB_REF_NAME" release-assets/* --verify-tag --prerelease --title "Persian Windows preview $GITHUB_REF_NAME" --notes-file WINDOWS-RELEASE.md
