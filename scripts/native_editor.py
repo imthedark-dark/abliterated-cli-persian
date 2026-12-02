@@ -55,6 +55,10 @@ class Editor:
         self.plug.add(scroll)
         scroll.show_all()
         self.plug.realize()
+        # This window is embedded under SDL, not managed by Mutter itself.
+        # Waiting for a compositor _NET_WM_FRAME_DRAWN acknowledgement here
+        # freezes GTK's frame clock after the first paint on GNOME/X11.
+        self.plug.get_window().set_frame_sync_enabled(False)
         self.buffer.connect("changed", self.changed)
         self.view.connect("preedit-changed", self.on_preedit)
         self.view.connect("key-press-event", self.key)

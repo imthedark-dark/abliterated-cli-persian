@@ -128,3 +128,17 @@ keyboard popup dismissal, focus, resize, popup
 visibility, read-only drafts, PRIMARY middle-click paste, and clean shutdown.
 The probe never starts an agent or sends a message. This certifies the exercised
 Ubuntu X11/GTK paths, not every desktop, Wayland, screen reader, or IME engine.
+
+GNOME/Mutter repaint regression:
+- The embedded GTK window must disable GDK X11 frame synchronization before
+  its first paint. Mutter does not send _NET_WM_FRAME_DRAWN acknowledgements
+  to a foreign child, so leaving synchronization enabled freezes its frame
+  clock: logical text still changes, but the view is blank/stale after resize.
+- The isolated runner now advertises this frame-ack capability without sending
+  acknowledgements, matching the embedded-child condition. It checks pixels
+  after successive edits and after shrinking to the real 64-pixel input height,
+  in addition to logical text. The first pixel check fails without the fix.
+- Typing and compact-editor repaint were also checked on the actual GNOME/X11
+  desktop with Yaru-dark, using the agent-free fixture; no user clipboard or
+  keyboard layout was changed. This is not a live agent-response test.
+- GDK API contract: https://docs.gtk.org/gdk3-x11/method.X11Window.set_frame_sync_enabled.html

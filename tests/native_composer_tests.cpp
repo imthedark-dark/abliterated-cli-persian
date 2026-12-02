@@ -42,7 +42,7 @@ int main(int argc,char** argv)
     st.commands={{"help","Help",""},{"history","History",""}};
     SDL_SysWMinfo wm{};SDL_VERSION(&wm.version);SDL_GetWindowWMInfo(g_window,&wm);
     {std::ofstream out(dir+"/window");out<<wm.info.x11.window;}
-    bool running=true;auto started=SDL_GetTicks();unsigned lastStatus=0;
+    bool running=true;float composerHeight=350;auto started=SDL_GetTicks();unsigned lastStatus=0;
     std::ofstream eventsLog(dir+"/events.log");
     while(running && SDL_GetTicks()-started<180000)
     {
@@ -60,6 +60,7 @@ int main(int argc,char** argv)
             auto command=json::Parse(line);
             if(command["text"].IsString())ComposerSet(command["text"].Str(),false);
             if(!command["running"].IsNull())st.running=command["running"].Truthy();
+            if(!command["composerHeight"].IsNull())composerHeight=float(command["composerHeight"].Num());
             if(command["stop"].Truthy())running=false;
         }
         ImGui_ImplOpenGL3_NewFrame();ImGui_ImplSDL2_NewFrame();ImGui::NewFrame();native_composer::BeginFrame();
@@ -71,7 +72,7 @@ int main(int argc,char** argv)
         if(ImGui::BeginPopup("fixture menu"))
         { ImGui::TextUnformatted("Standard app popup remains usable");ImGui::EndPopup(); }
         ImGui::SetCursorPos(ImVec2(20,100));
-        Composer(ImVec2(30,150),ImVec2(ImGui::GetIO().DisplaySize.x-30,500),1);
+        Composer(ImVec2(30,150),ImVec2(ImGui::GetIO().DisplaySize.x-30,150+composerHeight),1);
         bool popup=ImGui::IsPopupOpen("fixture menu");
         ImGui::End();native_composer::EndFrame();UpdateImeFocus();ImGui::Render();
         int w,h;SDL_GL_GetDrawableSize(g_window,&w,&h);glViewport(0,0,w,h);glClearColor(.04f,.04f,.04f,1);glClear(GL_COLOR_BUFFER_BIT);

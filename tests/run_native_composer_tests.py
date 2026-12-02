@@ -36,7 +36,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Atspi", "2.0")
 from gi.repository import Gtk, Gdk, GLib, Atspi
-from PIL import ImageGrab
+from PIL import ImageGrab, ImageChops
 
 repo = pathlib.Path(__file__).resolve().parents[1]
 out = pathlib.Path(sys.argv[1]).resolve()
@@ -68,6 +68,25 @@ for name, args in {
     "XTestFakeButtonEvent": [C.c_void_p, C.c_uint, C.c_int, C.c_ulong],
     "XTestFakeMotionEvent": [C.c_void_p, C.c_int, C.c_int, C.c_int, C.c_ulong],
 }.items(): getattr(t, name).argtypes = args
+
+# Advertise the frame-ack protocol used by GNOME/Mutter. An embedded child is
+# not managed by the WM, so it will never receive _NET_WM_FRAME_DRAWN. Plain
+# Xvfb lacked this capability and previously hid the GTK frame-clock freeze.
+x.XInternAtom.argtypes=[C.c_void_p,C.c_char_p,C.c_int]
+x.XInternAtom.restype=C.c_ulong
+x.XCreateSimpleWindow.argtypes=[C.c_void_p,C.c_ulong,C.c_int,C.c_int,C.c_uint,C.c_uint,C.c_uint,C.c_ulong,C.c_ulong]
+x.XCreateSimpleWindow.restype=C.c_ulong
+x.XChangeProperty.argtypes=[C.c_void_p,C.c_ulong,C.c_ulong,C.c_ulong,C.c_int,C.c_int,C.c_void_p,C.c_int]
+def atom(name):return x.XInternAtom(display,name.encode(),False)
+test_root=x.XDefaultRootWindow(display)
+wm_check=x.XCreateSimpleWindow(display,test_root,0,0,1,1,0,0,0)
+def property32(window,name,kind,values):
+    data=(C.c_ulong*len(values))(*values)
+    x.XChangeProperty(display,window,atom(name),atom(kind),32,0,data,len(values))
+property32(test_root,"_NET_SUPPORTING_WM_CHECK","WINDOW",[wm_check])
+property32(wm_check,"_NET_SUPPORTING_WM_CHECK","WINDOW",[wm_check])
+property32(test_root,"_NET_SUPPORTED","ATOM",[atom("_NET_WM_FRAME_DRAWN")])
+x.XFlush(display)
 
 def pump(delay=.1):
     end = time.monotonic()+delay
@@ -143,6 +162,18 @@ try:
     check("system accessibility exposes the chat text control",lambda:accessible("Chat message") is not None)
     x.XRaiseWindow(display,window);x.XSetInputFocus(display,window,1,0);x.XFlush(display)
     click(850,190)
+    bounds=accessible("Chat message").get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+    crop=(bounds.x+8,bounds.y+4,bounds.x+bounds.width-8,bounds.y+45)
+    def pixels():return ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).crop(crop)
+    def changed_pixels(before):
+        histogram=ImageChops.difference(before,pixels()).convert("L").histogram()
+        return sum(histogram[20:])
+    empty=pixels();command(text="سلام فارسی و English 123")
+    check("embedded editor paints text without compositor frame acknowledgements",lambda:changed_pixels(empty)>100)
+    first=pixels();command(text="متن دوم با تصویر تازه / Second frame")
+    check("subsequent edits repaint instead of freezing after the first frame",lambda:changed_pixels(first)>100)
+    ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).save(out/"native-frame-sync.png")
+    command(text="")
     layout("ir")
     for char in "sghl":key(char)
     check("type Persian using native system keyboard",lambda:status().get("text")=="سلام")
@@ -233,6 +264,13 @@ try:
     primary=Gtk.Clipboard.get(Gdk.SELECTION_PRIMARY);primary.set_text("انتخاب لینوکس",-1);pump()
     click(700,190,2)
     check("Linux primary selection pastes with the middle button",lambda:status().get("text")=="انتخاب لینوکس")
+    command(composerHeight=123,text="")
+    check("native editor shrinks to the normal chat input height",lambda:accessible("Chat message").get_component_iface().get_extents(Atspi.CoordType.SCREEN).height==64)
+    bounds=accessible("Chat message").get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+    crop=(bounds.x+8,bounds.y+4,bounds.x+bounds.width-8,bounds.y+45)
+    empty=pixels();command(text="کادر کوچک هم درست رسم می‌شود")
+    check("compact chat input repaints Persian after resizing",lambda:changed_pixels(empty)>100)
+    ImageGrab.grab(xdisplay=os.environ["DISPLAY"]).save(out/"native-compact.png")
     command(stop=True);process.wait(timeout=10)
     check("host and native editor close cleanly",lambda:process.returncode==0)
 finally:
@@ -240,6 +278,6 @@ finally:
         command(stop=True)
         try:process.wait(timeout=5)
         except subprocess.TimeoutExpired:process.terminate();process.wait(timeout=5)
-    (out/"verification.json").write_text(json.dumps({"display":"isolated Xvfb","cases":results},ensure_ascii=False,indent=2))
+    (out/"verification.json").write_text(json.dumps({"display":"isolated Xvfb with GNOME frame-sync capability","cases":results},ensure_ascii=False,indent=2))
     log.close()
     ime.terminate();ime.wait(timeout=5);ime_log.close()
