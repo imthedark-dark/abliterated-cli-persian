@@ -12,6 +12,18 @@
 
 ## Persian Fork
 
+### English description
+
+This is a Persian-support derivative of **abliterated.cli**. **The maintainer of this Persian version is not the creator of the original application.** Credit for the original application belongs to [braindeadpaster](https://github.com/braindeadpaster) and its contributors.
+
+**[Original repository / English version](https://github.com/braindeadpaster/abliterated.cli)**
+
+[imthedark-dark](https://github.com/imthedark-dark) maintains this version to add Persian rendering and text input on Linux: HarfBuzz shaping, FriBidi bidirectional layout, FreeType glyph rendering, Vazirmatn fonts, and SDL IME preedit handling. Logical UTF-8 is preserved for editing, clipboard, history, and outgoing messages.
+
+**[Persian version repository](https://github.com/imthedark-dark/abliterated-cli-persian)**
+
+The verified environment is Ubuntu with X11, SDL 2.0.20, and IBus. Tests cover Persian and mixed text, cursor movement, selection, wrapping, and composition cancellation. This does not translate every menu or certify Windows, Wayland, or every IME. See [implementation and test notes](tests/I18N-NOTES.txt) for scope and test commands.
+
 ### معرفی فارسی
 
 <div dir="rtl">
@@ -27,18 +39,6 @@
 آزمایش‌ها در اوبونتو با X11، نسخهٔ ۲٫۰٫۲۰ کتابخانهٔ SDL و IBus انجام شده‌اند. این نسخه همهٔ منوهای انگلیسی را ترجمه نمی‌کند و پشتیبانی فارسی آن برای ویندوز، Wayland و تمام روش‌های ورود متن تأیید نشده است. جزئیات در [یادداشت‌های پیاده‌سازی و آزمون](tests/I18N-NOTES.txt) آمده است.
 
 </div>
-
-### English description
-
-This is a Persian-support derivative of **abliterated.cli**. **The maintainer of this Persian version is not the creator of the original application.** Credit for the original application belongs to [braindeadpaster](https://github.com/braindeadpaster) and its contributors.
-
-**[Original repository / English version](https://github.com/braindeadpaster/abliterated.cli)**
-
-[imthedark-dark](https://github.com/imthedark-dark) maintains this version to add Persian rendering and text input on Linux: HarfBuzz shaping, FriBidi bidirectional layout, FreeType glyph rendering, Vazirmatn fonts, and SDL IME preedit handling. Logical UTF-8 is preserved for editing, clipboard, history, and outgoing messages.
-
-**[Persian version repository](https://github.com/imthedark-dark/abliterated-cli-persian)**
-
-The verified environment is Ubuntu with X11, SDL 2.0.20, and IBus. Tests cover Persian and mixed text, cursor movement, selection, wrapping, and composition cancellation. This does not translate every menu or certify Windows, Wayland, or every IME. See [implementation and test notes](tests/I18N-NOTES.txt) for scope and test commands.
 
 The original project description follows:
 
