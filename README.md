@@ -18,7 +18,7 @@ This is a Persian-support derivative of **abliterated.cli**. **The maintainer of
 
 **[Original repository / English version](https://github.com/braindeadpaster/abliterated.cli)**
 
-[imthedark-dark](https://github.com/imthedark-dark) maintains this version to add Persian rendering and text input on Linux and Windows: HarfBuzz shaping, FriBidi bidirectional layout, FreeType glyph rendering, Vazirmatn fonts, and SDL IME preedit handling. Logical UTF-8 is preserved for editing, clipboard, history, and outgoing messages.
+[imthedark-dark](https://github.com/imthedark-dark) maintains this version to add Persian rendering and text input on Linux and Windows: HarfBuzz shaping, FriBidi bidirectional layout, FreeType glyph rendering, Vazirmatn fonts, SDL IME preedit handling on Linux, and native Win32 IME integration on Windows. Logical UTF-8 is preserved for editing, clipboard, history, and outgoing messages.
 
 **[Persian version repository](https://github.com/imthedark-dark/abliterated-cli-persian)**
 

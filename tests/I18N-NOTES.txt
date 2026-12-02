@@ -81,3 +81,23 @@ ordinary Enter still submits after a canceled composition.
 Upstream source consulted when diagnosing native cancellation:
 https://github.com/libsdl-org/SDL/blob/release-2.0.20/src/video/x11/SDL_x11keyboard.c
 https://github.com/ibus/ibus/blob/1.5.26/bus/inputcontext.c
+
+Windows parity suite:
+  cmake -S . -B build-windows -G Ninja -DCMAKE_BUILD_TYPE=Release
+  cmake --build build-windows --parallel 1
+  ctest --test-dir build-windows --output-on-failure
+The SAME tests/i18n_tests.cpp and tests/ui_i18n_tests.cpp assertions run against
+Win32/Direct3D 11 via tests/test_renderer.h. The native host fixture additionally
+uses SendInput scan codes and pointer events through the OS message queue,
+Persian Standard (00050429) / English layouts, native clipboard, undo/redo,
+focus loss and Enter. It temporarily focuses its own window; do not type or
+change the clipboard while running it. The original clipboard is restored.
+IME lifecycle message tests are synthetic; an installed composing IME engine
+and native candidate popup have NOT been certified. Persian keyboard entry is
+system-tested separately and must not be presented as IME candidate testing.
+The CLANG64 CI job instruments application sources and all three test binaries
+with ASan and UBSan. System/DLL dependencies are prebuilt and not instrumented.
+Package verification checks SHA256, repeats all three suites from a Persian
+folder without MSYS2 on PATH, and launches the real EXE for five frames with
+an isolated profile. It does not exercise live agent services, VPN changes,
+physical hardware, every Windows version or accessibility tools.

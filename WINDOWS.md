@@ -37,18 +37,25 @@ The resulting ZIP is `build-windows/abliterated-cli-persian-windows-x64.zip`.
 
 ## Verification boundary
 
-The Windows workflow builds the real Win32/D3D11 application, tests shaping,
-wrapping, visual cursor/selection movement, WM_CHAR UTF-16 input, clipboard,
-IME lifecycle state, the embedded icon and D3D11 frame readback. It runs the
-packaged dependencies from a Persian-named directory with MSYS2 removed from
-PATH. Tests do not start agents, send messages, or operate a VPN.
+The Windows workflow runs the **same shared editor and real chat UI suites as
+Linux** on Direct3D 11, plus a native host fixture. The latter uses Windows
+`SendInput` scan codes and pointer events for Persian Standard / English typing,
+ZWNJ, digits, mixed text, visual movement/selection, native clipboard, undo/redo,
+Delete/Backspace, focus changes and Enter. It temporarily focuses its own test
+window; do not type or change the clipboard during local CTest runs.
 
-Synthetic IME lifecycle tests do not prove an installed IME's candidate window,
-physical keyboard behavior, accessibility, or every Windows version. Manual
-verification should include Persian keyboard input, mixed English/Persian,
-copy/paste, undo, selection, native composition/candidates, Enter-to-commit,
-focus changes, and a folder name containing Persian characters. Menu labels
-remain English. The package is unsigned.
+A separate CLANG64 job builds the application and all tests with AddressSanitizer
+and UndefinedBehaviorSanitizer. Prebuilt system dependencies are not instrumented.
+The packaging test checks ZIP integrity and SHA256, repeats the suites from a
+Persian-named directory with MSYS2 removed from PATH, and starts the real EXE for
+five frames using an isolated profile. Original assets and the embedded icon are
+checked. Tests do not send messages to agent services or change VPN settings.
+
+**Unverified:** an installed composing IME's candidate window and end-to-end
+commit/cancel, physical keyboard hardware, Windows 10/11 desktop differences,
+accessibility and live agent/VPN services. Synthetic IME lifecycle tests are not
+proof of those behaviors. Persian system keyboard entry is tested separately.
+Menu labels remain English. The package is unsigned and distributed as a preview.
 
 ## راهنمای فارسی
 
@@ -61,6 +68,14 @@ remain English. The package is unsigned.
 پیش‌نویس و پیشنهادها از امکانات بومی ویندوز استفاده می‌کنند. متن اصلی برای
 کپی و ارسال حفظ می‌شود. منوهای برنامه همچنان انگلیسی‌اند.
 
-آزمون خودکار رابط ویندوز با آزمون واقعی صفحه‌کلید و همهٔ روش‌های ورود متن یکی
-نیست. نتیجهٔ ساخت و آزمون هر نسخه در بخش Actions مخزن و گزارش انتشار آن
-قابل بررسی است. برای ساخت روی سیستم کم‌حافظه، از دستور تک‌پردازشی بالا استفاده کنید.
+آزمون‌های مشترک ویرایش متن و رابط چت روی ویندوز هم اجرا می‌شوند. آزمون جداگانه،
+رویدادهای صفحه‌کلید استاندارد فارسی و ماوس را از مسیر خود ویندوز وارد می‌کند.
+ساخت با بررسی خطاهای حافظه، آزمون فایل فشرده در پوشه‌ای با نام فارسی و اجرای
+پنج‌فریمی برنامهٔ واقعی نیز در فرایند ساخت قرار دارند. هنگام اجرای آزمون‌ها روی
+رایانهٔ خودتان تایپ نکنید؛ آزمون برای مدتی پنجرهٔ خودش را فعال می‌کند.
+
+پنجرهٔ پیشنهادهای یک موتور واقعی ورود ترکیبی متن، سخت‌افزار فیزیکی، تمام
+نسخه‌های ویندوز، ابزارهای دسترس‌پذیری و سرویس زندهٔ مدل‌ها یا وی‌پی‌ان تأیید
+نشده‌اند. آزمون پیام‌های شبیه‌سازی‌شده جای آزمون واقعی موتور ورود متن نیست.
+بسته بدون امضای دیجیتال و به‌صورت پیش‌انتشار عرضه می‌شود. برای ساخت روی سیستم
+کم‌حافظه، از دستور تک‌پردازشی بالا استفاده کنید.

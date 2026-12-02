@@ -32,6 +32,7 @@ int main(int argc,char** argv)
     Check(body!=nullptr && i18n::Ready(),"host font loading and shaped loader");
     if(!body)return 2;
     ImGui_ImplWin32_Init(g_hwnd);ImGui_ImplDX11_Init(g_device,g_context);
+    const std::string originalClipboard=ImGui::GetClipboardText();
     auto mixed=i18n::LayoutText(u8"سلام ABC 123",20);
     Check(mixed->lines.size()==1 && mixed->lines[0].rtl,"mixed RTL base");
     float a=-1,b=-1,c=-1;
@@ -145,6 +146,7 @@ int main(int argc,char** argv)
                 g_context->Unmap(copy,0);}else Check(false,"screenshot readback");copy->Release();}
         back->Release();
     }
+    ImGui::SetClipboardText(originalClipboard.c_str());
     ImGui_ImplDX11_Shutdown();ImGui_ImplWin32_Shutdown();ImGui::DestroyContext();i18n::Shutdown();
     CleanupDevice();DestroyWindow(g_hwnd);UnregisterClassW(wc.lpszClassName,wc.hInstance);CoUninitialize();
     printf("windows_checks=%d failures=%d\n",checks,failures);
