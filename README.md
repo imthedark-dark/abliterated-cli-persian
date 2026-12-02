@@ -18,11 +18,11 @@ This is a Persian-support derivative of **abliterated.cli**. **The maintainer of
 
 **[Original repository / English version](https://github.com/braindeadpaster/abliterated.cli)**
 
-[imthedark-dark](https://github.com/imthedark-dark) maintains this version to add Persian rendering and text input on Linux: HarfBuzz shaping, FriBidi bidirectional layout, FreeType glyph rendering, Vazirmatn fonts, and SDL IME preedit handling. Logical UTF-8 is preserved for editing, clipboard, history, and outgoing messages.
+[imthedark-dark](https://github.com/imthedark-dark) maintains this version to add Persian rendering and text input on Linux and Windows: HarfBuzz shaping, FriBidi bidirectional layout, FreeType glyph rendering, Vazirmatn fonts, and SDL IME preedit handling. Logical UTF-8 is preserved for editing, clipboard, history, and outgoing messages.
 
 **[Persian version repository](https://github.com/imthedark-dark/abliterated-cli-persian)**
 
-The verified environment is Ubuntu with X11, SDL 2.0.20, and IBus. Tests cover Persian and mixed text, cursor movement, selection, wrapping, and composition cancellation. This does not translate every menu or certify Windows, Wayland, or every IME. See [implementation and test notes](tests/I18N-NOTES.txt) for scope and test commands.
+The verified environment is Ubuntu with X11, SDL 2.0.20, and IBus. Tests cover Persian and mixed text, cursor movement, selection, wrapping, and composition cancellation. This does not translate every menu or certify Wayland or every IME. Windows build and verification details are documented separately in [WINDOWS.md](WINDOWS.md). See [implementation and test notes](tests/I18N-NOTES.txt) for scope and test commands.
 
 ### معرفی فارسی
 
@@ -32,11 +32,11 @@ The verified environment is Ubuntu with X11, SDL 2.0.20, and IBus. Tests cover P
 
 **[مشاهدهٔ مخزن اصلی و نسخهٔ انگلیسی](https://github.com/braindeadpaster/abliterated.cli)**
 
-این نسخه را [imthedark-dark](https://github.com/imthedark-dark) برای افزودن پشتیبانی از نمایش و ورود متن فارسی در لینوکس توسعه داده است: اتصال صحیح حروف، چیدمان راست‌به‌چپ، نمایش متن ترکیبی فارسی و انگلیسی، فونت وزیرمتن و پیش‌نمایش متن هنگام ورود با IME. متن اصلی برای ویرایش، کپی، تاریخچه و ارسال حفظ می‌شود.
+این نسخه را [imthedark-dark](https://github.com/imthedark-dark) برای افزودن پشتیبانی از نمایش و ورود متن فارسی در لینوکس و ویندوز توسعه داده است: اتصال صحیح حروف، چیدمان راست‌به‌چپ، نمایش متن ترکیبی فارسی و انگلیسی، فونت وزیرمتن و پیش‌نمایش متن هنگام ورود با IME. متن اصلی برای ویرایش، کپی، تاریخچه و ارسال حفظ می‌شود.
 
 **[مشاهدهٔ مخزن نسخهٔ فارسی](https://github.com/imthedark-dark/abliterated-cli-persian)**
 
-آزمایش‌ها در اوبونتو با X11، نسخهٔ ۲٫۰٫۲۰ کتابخانهٔ SDL و IBus انجام شده‌اند. این نسخه همهٔ منوهای انگلیسی را ترجمه نمی‌کند و پشتیبانی فارسی آن برای ویندوز، Wayland و تمام روش‌های ورود متن تأیید نشده است. جزئیات در [یادداشت‌های پیاده‌سازی و آزمون](tests/I18N-NOTES.txt) آمده است.
+آزمایش‌ها در اوبونتو با X11، نسخهٔ ۲٫۰٫۲۰ کتابخانهٔ SDL و IBus انجام شده‌اند. این نسخه همهٔ منوهای انگلیسی را ترجمه نمی‌کند و پشتیبانی از Wayland و تمام روش‌های ورود متن تأیید نشده است. جزئیات نسخهٔ ویندوز در [راهنمای ویندوز](WINDOWS.md) آمده است. جزئیات در [یادداشت‌های پیاده‌سازی و آزمون](tests/I18N-NOTES.txt) آمده است.
 
 </div>
 
@@ -76,9 +76,9 @@ OpenCode-only. When **Rotate IP (WARP)** is on, the launcher:
 
 ### Windows
 
-- Windows 10 / 11
-- Visual Studio 2022, desktop C++ workload
-- open `abliterated.sln`, pick **Release / x64**, build. output: `bin/release/abliterated.exe`.
+Windows 10/11 x64 uses Win32 + Direct3D 11 with the shared Persian engine.
+See [Windows setup, packaging and verification](WINDOWS.md). Dependencies come
+from prebuilt MSYS2 UCRT64 packages. The original icon and logo are included.
 
 ### Linux
 

@@ -21,6 +21,7 @@ namespace
     static_assert(sizeof(ImWchar) == 4, "All ImGui translation units require IMGUI_USE_WCHAR32");
     FT_Library library = nullptr;
     FT_Face face = nullptr;
+    std::vector<unsigned char> fontBytes;
     hb_font_t* font = nullptr;
     float upem = 1;
     using GlyphKey = std::tuple<unsigned, int, int, int>;
@@ -266,8 +267,18 @@ namespace i18n
     bool Init(const char* path)
     {
         if (font) return true;
-        if (FT_Init_FreeType(&library) || FT_New_Face(library, path, 0, &face)) { Shutdown(); return false; }
-        hb_blob_t* blob = hb_blob_create_from_file(path);
+        // ImGui opens UTF-8 paths with the wide Windows API. The C file APIs
+        // in FreeType/HarfBuzz otherwise fail under Persian user/folder names.
+        size_t length = 0;
+        void* data = ImFileLoadToMemory(path, "rb", &length);
+        if (!data || !length) { if (data) IM_FREE(data); return false; }
+        fontBytes.assign((unsigned char*)data, (unsigned char*)data + length);
+        IM_FREE(data);
+        if (FT_Init_FreeType(&library) ||
+            FT_New_Memory_Face(library, fontBytes.data(), (FT_Long)fontBytes.size(), 0, &face))
+        { Shutdown(); return false; }
+        hb_blob_t* blob = hb_blob_create((const char*)fontBytes.data(), (unsigned)fontBytes.size(),
+                                        HB_MEMORY_MODE_READONLY, nullptr, nullptr);
         hb_face_t* hbFace = hb_face_create(blob, 0);
         font = hb_font_create(hbFace);
         hb_ot_font_set_funcs(font);
@@ -287,6 +298,7 @@ namespace i18n
         if (font) hb_font_destroy(font);
         if (face) FT_Done_Face(face);
         if (library) FT_Done_FreeType(library);
+        fontBytes.clear();
         font = nullptr; face = nullptr; library = nullptr;
     }
 

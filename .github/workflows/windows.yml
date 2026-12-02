@@ -1,0 +1,59 @@
+name: Windows Persian build
+on:
+  push:
+    branches: [main, windows-persian]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-harfbuzz
+            mingw-w64-ucrt-x86_64-fribidi
+            mingw-w64-ucrt-x86_64-freetype
+            mingw-w64-ucrt-x86_64-python
+      - name: Configure and build native Windows application
+        run: |
+          cmake -S . -B build-windows -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-windows --parallel 2
+      - name: Test native Win32 input and D3D11 rendering
+        run: ctest --test-dir build-windows --output-on-failure
+      - name: Package executable, DLLs, fonts, licenses and original icons
+        run: python scripts/package-windows.py build-windows "$(cygpath -m "$MINGW_PREFIX")"
+      - name: Verify extracted package under a Persian folder name
+        run: |
+          python -c "import zipfile; zipfile.ZipFile('build-windows/abliterated-cli-persian-windows-x64.zip').extractall('build-windows/آزمایش فارسی')"
+          cp build-windows/windows_i18n_tests.exe "build-windows/آزمایش فارسی/abliterated-cli-persian/"
+          cd "build-windows/آزمایش فارسی/abliterated-cli-persian"
+          PATH="/c/Windows/System32:/c/Windows" ./windows_i18n_tests.exe packaged-persian.ppm
+      - name: Upload Windows package
+        uses: actions/upload-artifact@v4
+        with:
+          name: abliterated-cli-persian-windows-x64
+          path: build-windows/abliterated-cli-persian-windows-x64.zip
+          if-no-files-found: error
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-test-evidence
+          path: |
+            build-windows/Testing/Temporary/LastTest.log
+            build-windows/windows-persian.ppm
+            build-windows/آزمایش فارسی/abliterated-cli-persian/packaged-persian.ppm

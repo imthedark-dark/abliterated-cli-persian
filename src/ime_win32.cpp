@@ -1,0 +1,44 @@
+#include "ime_win32.h"
+#include "i18n_helper.h"
+#include <imm.h>
+
+namespace i18n
+{
+    void Win32Ime::Cancel(HWND window)
+    {
+        const bool pending = composing;
+        composing = false;
+        owner = 0; // Clear before ImmNotifyIME: it may synchronously re-enter WndProc.
+        if (pending)
+            if (HIMC context = ImmGetContext(window))
+            {
+                ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+                ImmReleaseContext(window, context);
+            }
+    }
+
+    void Win32Ime::Process(HWND window, UINT message, LPARAM flags)
+    {
+        if (!ImGui::GetCurrentContext()) return;
+        if (message == WM_IME_STARTCOMPOSITION ||
+            (message == WM_IME_COMPOSITION && (flags & GCS_COMPSTR)))
+        {
+            composing = true;
+            owner = ActiveInputId();
+        }
+        if (message == WM_IME_ENDCOMPOSITION ||
+            (message == WM_IME_COMPOSITION && (flags == 0 ||
+             ((flags & GCS_RESULTSTR) && !(flags & GCS_COMPSTR)))))
+        {
+            composing = false;
+            owner = 0;
+        }
+        if (message == WM_KILLFOCUS || message == WM_INPUTLANGCHANGE || message == WM_DESTROY)
+            Cancel(window);
+    }
+
+    void Win32Ime::UpdateFocus(HWND window)
+    {
+        if (composing && owner != ActiveInputId()) Cancel(window);
+    }
+}

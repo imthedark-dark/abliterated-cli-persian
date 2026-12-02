@@ -22,6 +22,8 @@
 #include "backend/warp/warp.h"
 #include "backend/platform/platform.h"
 #include "res/resource.h"
+#include "src/i18n_helper.h"
+#include "src/ime_win32.h"
 
 #include <d3d11.h>
 #include <dwmapi.h>
@@ -43,6 +45,7 @@ static IDXGISwapChain*           g_swapChain = nullptr;
 static ID3D11RenderTargetView*   g_rtv = nullptr;
 static ID3D11ShaderResourceView* g_blurSrv = nullptr;
 static HWND                      g_hwnd = nullptr;
+static i18n::Win32Ime             g_ime;
 static bool                      g_running = true;
 static bool                      g_closing = false;
 static float                     g_alpha = 0.0f;       // window fade, 0..1
@@ -83,9 +86,12 @@ static bool CreateDevice(HWND hWnd)
 
     D3D_FEATURE_LEVEL fl;
     const D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
-    if (D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels, 2,
-        D3D11_SDK_VERSION, &sd, &g_swapChain, &g_device, &fl, &g_context) != S_OK)
-        return false;
+    HRESULT result = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels, 2,
+        D3D11_SDK_VERSION, &sd, &g_swapChain, &g_device, &fl, &g_context);
+    if (FAILED(result))
+        result = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, levels, 2,
+            D3D11_SDK_VERSION, &sd, &g_swapChain, &g_device, &fl, &g_context);
+    if (FAILED(result)) return false;
     CreateRTV();
     return true;
 }
@@ -204,18 +210,41 @@ static bool FindAsset(const wchar_t* name, wchar_t* out, size_t outCount)
 static ImFont* AddFont(const wchar_t* file, bool asset, float size, const char* fallback)
 {
     ImGuiIO& io = ImGui::GetIO();
+    static ImVector<ImWchar> ranges;
+    static const ImWchar persianRanges[] = {0x0600, 0x06FF, 0xFB50, 0xFDFF, 0xFE70, 0xFEFF, 0};
+    if (ranges.empty())
+    {
+        ImFontGlyphRangesBuilder builder;
+        builder.AddRanges(io.Fonts->GetGlyphRangesCyrillic());
+        builder.AddRanges(persianRanges);
+        builder.BuildRanges(&ranges);
+    }
     ImFontConfig cfg;
     cfg.RasterizerMultiply = 1.1f;
     wchar_t full[MAX_PATH * 2] = {};
     bool found = asset ? FindAsset(file, full, MAX_PATH * 2)
                        : (swprintf_s(full, L"C:\\Windows\\Fonts\\%s", file), ::GetFileAttributesW(full) != INVALID_FILE_ATTRIBUTES);
+    ImFont* font = nullptr;
     if (found)
     {
         char utf8[MAX_PATH * 4] = {};
         ::WideCharToMultiByte(CP_UTF8, 0, full, -1, utf8, sizeof(utf8), nullptr, nullptr);
-        if (ImFont* f = io.Fonts->AddFontFromFileTTF(utf8, size, &cfg)) return f;
+        font = io.Fonts->AddFontFromFileTTF(utf8, size, &cfg, ranges.Data);
     }
-    return io.Fonts->AddFontFromFileTTF(fallback, size, &cfg);
+    if (!font && platform::FileExists(fallback))
+        font = io.Fonts->AddFontFromFileTTF(fallback, size, &cfg, ranges.Data);
+    if (!font) font = io.Fonts->AddFontDefault();
+    std::string persianPath = platform::Join(platform::ExeDir(), "Vazirmatn-Regular.ttf");
+    if (!platform::FileExists(persianPath) && FindAsset(L"fonts\\Vazirmatn-Regular.ttf", full, MAX_PATH * 2))
+        persianPath = platform::Narrow(full);
+    if (!platform::FileExists(persianPath)) return nullptr;
+    ImFontConfig merge;
+    merge.MergeMode = true;
+    merge.DstFont = font;
+    merge.RasterizerMultiply = cfg.RasterizerMultiply;
+    if (!io.Fonts->AddFontFromFileTTF(persianPath.c_str(), size, &merge, persianRanges) ||
+        !i18n::AttachFont(font, persianPath.c_str(), size)) return nullptr;
+    return font;
 }
 
 // ===================================================================== settings
@@ -323,6 +352,7 @@ static void RenderFrame();
 
 static LRESULT WINAPI WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+    g_ime.Process(hWnd, msg, lParam);
     if (ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam))
         return true;
 
@@ -460,6 +490,7 @@ static void RenderFrame()
     velo::NewFrame();
 
     ui::Draw();
+    g_ime.UpdateFocus(g_hwnd);
 
     ImGui::Render();
     const float clear[4] = { 0.035f, 0.035f, 0.035f, 1.0f };
@@ -521,6 +552,18 @@ static int Run()
     ImFont* body = AddFont(L"fonts\\Poppins-Medium.ttf", true, 15.0f, "C:\\Windows\\Fonts\\segoeui.ttf");
     ImFont* mono = AddFont(L"CascadiaMono.ttf", false, 13.0f, "C:\\Windows\\Fonts\\consola.ttf");
     ImFont* semi = AddFont(L"fonts\\Poppins-SemiBold.ttf", true, 15.0f, "C:\\Windows\\Fonts\\seguisb.ttf");
+    if (!body || !mono || !semi)
+    {
+        ::MessageBoxW(g_hwnd, L"Vazirmatn-Regular.ttf is missing or unreadable. Extract the complete Windows package.",
+                      L"Persian font could not be loaded", MB_OK | MB_ICONERROR);
+        ImGui::DestroyContext();
+        i18n::Shutdown();
+        CleanupDevice();
+        ::DestroyWindow(g_hwnd);
+        ::UnregisterClassW(wc.lpszClassName, wc.hInstance);
+        ::CoUninitialize();
+        return 1;
+    }
     ui::SetFonts(body, mono, mono, semi);
     velo::LoadIcons();                  // Lucide, embedded in velo; after the text fonts
 
@@ -585,12 +628,15 @@ static int Run()
     }
 
     SaveSettings();
+    g_ime.Cancel(g_hwnd);
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
+    i18n::Shutdown();
     CleanupDevice();
     if (::IsWindow(g_hwnd)) ::DestroyWindow(g_hwnd);
     ::UnregisterClassW(wc.lpszClassName, wc.hInstance);
+    ::CoUninitialize();
     return 0;
 }
 
