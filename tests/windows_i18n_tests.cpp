@@ -43,7 +43,11 @@ int main(int argc,char** argv)
     for(const auto& line:wrapped->lines)Check(line.width<=180.1f,"wrapped line fits");
     char input[1024]=u8"سلام";char second[128]=u8"نام دوم";ImGuiID id=0;bool submitted=false;
     auto frame=[&](int focus=0) {
-        ImGui_ImplDX11_NewFrame();ImGui_ImplWin32_NewFrame();ImGui::NewFrame();
+        MSG message;
+        while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE))
+        { TranslateMessage(&message);DispatchMessageW(&message); }
+        ImGui_ImplDX11_NewFrame();ImGui_ImplWin32_NewFrame();
+        ImGui::GetIO().DeltaTime=1.0f/60;ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(0,0));ImGui::SetNextWindowSize(ImVec2(950,650));
         ImGui::Begin("fixture",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoSavedSettings);
         ImGui::TextUnformatted(FormatRTL(u8"سلام دنیا — نسخهٔ ویندوز فارسی و English 123").c_str());
@@ -102,9 +106,16 @@ int main(int argc,char** argv)
     g_ime.Process(g_hwnd,WM_IME_STARTCOMPOSITION,0);
     g_ime.Process(g_hwnd,WM_IME_COMPOSITION,GCS_RESULTSTR);Check(!g_ime.Composing(),"result ends composition state");
     Check(!g_ime.FilterKey(WM_KEYDOWN,VK_RETURN),"normal Enter reaches editor after composition");
-    frame(1);frame();ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter,true);frame();
+    frame(1);frame();frame();
+    Check(i18n::ActiveInputId()==id,"first input regains focus before Enter");
+    SendMessageW(g_hwnd,WM_KEYDOWN,VK_RETURN,MapVirtualKeyW(VK_RETURN,MAPVK_VK_TO_VSC)<<16);
+    frame();
+    if(!submitted)fprintf(stderr,"Enter diagnostic: active=%u expected=%u keyDown=%d ctrl=%d alt=%d shift=%d queue=%d\n",
+        i18n::ActiveInputId(),id,ImGui::IsKeyDown(ImGuiKey_Enter),ImGui::GetIO().KeyCtrl,
+        ImGui::GetIO().KeyAlt,ImGui::GetIO().KeyShift,GImGui->InputEventsQueue.Size);
     Check(submitted,"normal Enter still submits");
-    ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter,false);frame();
+    SendMessageW(g_hwnd,WM_KEYUP,VK_RETURN,(MapVirtualKeyW(VK_RETURN,MAPVK_VK_TO_VSC)<<16)|0xC0000000);
+    frame();
     const auto visual=FormatRTL(u8"سلام فارسی ۱۲۳");
     for(const char* p=visual.c_str();*p;)
     { unsigned cp;int n=ImTextCharFromUtf8(&cp,p,nullptr);p+=n;
