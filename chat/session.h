@@ -147,7 +147,7 @@ namespace chat
 
     // Runs `opencode models` and returns one provider/model id per entry.
     // Blocking; call it from a worker thread.
-    bool ListOpenCodeModels(std::vector<std::string>& out);
+    bool ListOpenCodeModels(std::vector<std::string>& out, int timeoutMs = 20000);
 
     bool Start(const Options& opt, std::string& err);
     void Send(const std::string& text);
@@ -175,6 +175,7 @@ namespace chat
     // the user typed. Empty for a chat nobody has written in yet.
     std::string SessionTitle();
     void Stop();                       // closes stdin; killed if it lingers
+    void Shutdown();                   // joins readers and releases the final process
     void Pump();                       // once per frame on the UI thread
 
     // Opencode-only "deep reset": Stop(), kill any stray opencode processes,

@@ -422,6 +422,7 @@ static int Run(int argc, char** argv)
         SleepMs(20);
     }
 
+    chat::Shutdown();
     SaveSettings();
     window_sdl::Shutdown();
     native_composer::Shutdown();

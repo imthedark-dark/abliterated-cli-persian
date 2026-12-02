@@ -1,10 +1,3 @@
-#ifndef _WIN32
-typedef unsigned short WORD;
-struct SYSTEMTIME { WORD wYear, wMonth, wDay, wHour, wMinute, wSecond, wMilliseconds; };
-struct FILETIME { unsigned int dwLowDateTime, dwHighDateTime; };
-union ULARGE_INTEGER { struct { unsigned int LowPart, HighPart; }; unsigned long long QuadPart; };
-inline bool SystemTimeToFileTime(const SYSTEMTIME*, FILETIME*) { return false; }
-#endif
 //
 // Coding-agent sessions over stdio. See session.h for the two protocols.
 
@@ -58,6 +51,8 @@ namespace chat
             std::deque<std::string> lines;
             std::string errTail;
             std::atomic<bool> outDone{ false };
+            std::atomic<bool> errDone{ false };
+            std::thread stdoutThread, stderrThread;
         };
 
         std::shared_ptr<Proc> g_p;
@@ -88,6 +83,7 @@ namespace chat
         std::vector<int> g_configIds;             // set_config_option calls in flight
         std::vector<int> g_deleteIds;             // session/delete calls in flight
         std::string g_effortId;                   // the agent's configId for effort
+        std::string g_modelId = "model", g_modeId = "mode";
         int         g_dropId = -1;                // session/delete for an unused session, on Stop
         bool        g_dropDone = false;           // ...and its reply has arrived
         bool        g_closePending = false;       // stdin closes once it has (or after 1.5 s)
@@ -96,8 +92,12 @@ namespace chat
         bool        g_loading = false;            // session/load replaying history
         std::string g_acpSession;
         // The jailbreak text, read once per Start(). Claude gets it as a file,
-        // OpenCode as opencode.jsonc instructions, Antigravity as ACP _meta.
+        // OpenCode as child-only config instructions, Antigravity as ACP _meta,
+        // and DeepSeek as a launcher patch.
         std::string g_jbText;
+        std::string g_dshPatch;
+        bool g_dshNewStep = true;
+        std::vector<std::pair<size_t, size_t>> g_dshTextBlocks;
 
         // OpenCode's own log; quota lines are read from the byte offset at launch,
         // the same way opencode2.txt's :check_quota does.
@@ -139,14 +139,21 @@ namespace chat
                 if (!buf.empty()) p->lines.push_back(buf);
                 p->outDone = true;
             }
+            else p->errDone = true;
         }
 
-        void WriteLine(const std::string& s)
+        void Notice(const std::string& text, bool err);
+        bool WriteLine(const std::string& s)
         {
-            if (!g_p || !g_p->p.inW) return;
+            if (!g_p || !g_p->p.inW) return false;
             std::string line = s;
             line += '\n';
-            platform::WriteAll(g_p->p, line.data(), line.size());
+            if (platform::WriteAll(g_p->p, line.data(), line.size())) return true;
+            Notice("Could not send the message: the agent input pipe is closed. Your message remains in the chat.", true);
+            g_s.busy = false;
+            g_s.ready = false;
+            ++g_s.revision;
+            return false;
         }
 
         // ============================================================ chat model
@@ -581,9 +588,8 @@ namespace chat
 #else
                     localtime_r(&tt, &lt);
 #endif
-                    char when[32];
-                    snprintf(when, sizeof(when), "%04d-%02d-%02d %02d:%02d",
-                             lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min);
+                    char when[32]{};
+                    std::strftime(when, sizeof(when), "%Y-%m-%d %H:%M", &lt);
                     si.when = when;
                 }
 
@@ -665,16 +671,24 @@ namespace chat
                 bool isEffort = (id == "effort" || cat == "thought_level");
                 if (!isModel && !isMode && !isEffort) continue;
                 std::vector<Choice> list;
-                for (const auto& o : co["options"].arr)
-                    list.push_back({ o["value"].Str(), o["name"].Str().empty() ? o["value"].Str() : o["name"].Str() });
+                auto append = [&](const json::Value& o) {
+                    if (!o["value"].IsString()) return;
+                    list.push_back({o["value"].Str(), o["name"].Str().empty() ? o["value"].Str() : o["name"].Str()});
+                };
+                for (const auto& o : co["options"].arr) {
+                    if (o["options"].IsArray()) for (const auto& child : o["options"].arr) append(child);
+                    else append(o);
+                }
                 if (isModel)
                 {
+                    g_modelId = id;
                     g_s.models = list;
                     g_s.modelValue = co["currentValue"].Str();
                     g_s.model = g_s.modelValue;
                 }
                 else if (isMode)
                 {
+                    g_modeId = id;
                     g_s.modes = list;
                     g_s.modeValue = co["currentValue"].Str();
                 }
@@ -737,6 +751,7 @@ namespace chat
         long long IsoToUnixSec(const std::string& iso)
         {
             if (iso.size() < 19) return 0;
+#ifdef _WIN32
             SYSTEMTIME st = {};
             st.wYear   = (WORD)atoi(iso.substr(0, 4).c_str());
             st.wMonth  = (WORD)atoi(iso.substr(5, 2).c_str());
@@ -750,13 +765,20 @@ namespace chat
             // FILETIME is 100-ns ticks since 1601-01-01 UTC; 11644473600 = seconds
             // between 1601 and 1970.
             return (long long)(u.QuadPart / 10000000ULL) - 11644473600LL;
+#else
+            std::tm tm{};
+            if (!strptime(iso.substr(0, 19).c_str(), "%Y-%m-%dT%H:%M:%S", &tm)) return 0;
+            return static_cast<long long>(timegm(&tm));
+#endif
         }
 
+#ifdef _WIN32
         long long FileTimeToUnixSec(const FILETIME& ft)
         {
             ULARGE_INTEGER u; u.LowPart = ft.dwLowDateTime; u.HighPart = ft.dwHighDateTime;
             return (long long)(u.QuadPart / 10000000ULL) - 11644473600LL;
         }
+#endif
 
         // An ACP agent runs only the commands it advertises (OpenCode 2.0.32:
         // init, review, compact); anything else typed as "/x" reaches the model
@@ -976,11 +998,16 @@ namespace chat
                 {
                     g_loading = false;
                     if (r["sessionId"].IsString()) g_acpSession = r["sessionId"].Str();
+                    if (g_acpSession.empty()) {
+                        Notice(who + " returned no session id; reopen the chat to retry.", true);
+                        g_s.ready = false;
+                        return;
+                    }
                     g_s.sessionId = g_acpSession;
                     g_s.cwd = g_opt.cwd;
                     TakeConfig(r["configOptions"]);
-                    if (!g_opt.model.empty() && g_opt.model != g_s.modelValue) { SetConfig("model", g_opt.model); g_startupConfigs++; }
-                    if (!g_opt.mode.empty() && g_opt.mode != g_s.modeValue)    { SetConfig("mode", g_opt.mode);   g_startupConfigs++; }
+                    if (!g_opt.model.empty() && g_opt.model != g_s.modelValue) { SetConfig(g_modelId.c_str(), g_opt.model); g_startupConfigs++; }
+                    if (!g_opt.mode.empty() && g_opt.mode != g_s.modeValue)    { SetConfig(g_modeId.c_str(), g_opt.mode);   g_startupConfigs++; }
                     if (g_startupConfigs == 0) g_s.ready = true;
                 }
                 else if (rid == g_idPrompt)
@@ -1093,8 +1120,10 @@ namespace chat
             if (type == "status")
             {
                 const std::string& phase = m["phase"].Str();
+                if (phase == "step_start") g_dshNewStep = true;
                 if (phase == "turn_start" || phase == "step_start") { g_s.busy = true; g_s.ready = true; }
-                else if (phase == "step_end") { g_s.busy = false; }
+                // A step may be followed by more tool/model steps in this turn.
+                else if (phase == "step_end") { g_s.thinking = false; }
                 else if (phase == "turn_end")
                 {
                     const json::Value& reason = m["reason"];
@@ -1104,6 +1133,7 @@ namespace chat
                         Notice(msg.empty() ? "DeepSeek Harness turn failed" : msg, true);
                     }
                     EndTurn();
+                    g_s.ready = false; // wait for process teardown before Send can replace g_p
                 }
                 return;
             }
@@ -1120,9 +1150,14 @@ namespace chat
 
             if (type == "text")
             {
+                if (g_dshNewStep) g_dshTextBlocks.clear();
                 Message& a = Assistant();
-                Block* b = (!a.blocks.empty() && a.blocks.back().kind == Block::Text) ? &a.blocks.back() : nullptr;
-                if (!b) { Block nb; nb.kind = Block::Text; a.blocks.push_back(nb); b = &a.blocks.back(); }
+                Block* b = (!g_dshNewStep && !a.blocks.empty() && a.blocks.back().kind == Block::Text) ? &a.blocks.back() : nullptr;
+                if (!b) {
+                    Block nb; nb.kind = Block::Text; a.blocks.push_back(nb); b = &a.blocks.back();
+                    g_dshTextBlocks.push_back({g_s.msgs.size()-1, a.blocks.size()-1});
+                }
+                g_dshNewStep = false;
                 b->text += m["text"].Str();
                 g_s.thinking = false;
                 return;
@@ -1150,23 +1185,42 @@ namespace chat
 
             if (type == "final")
             {
-                g_s.sessionId = m["sessionId"].Str();
+                if (!m["sessionId"].Str().empty()) g_s.sessionId = m["sessionId"].Str();
                 const std::string& text = m["text"].Str();
                 if (!text.empty())
                 {
-                    Message& a = Assistant();
-                    bool haveText = false;
-                    for (const auto& blk : a.blocks) if (blk.kind == Block::Text && !blk.text.empty()) { haveText = true; break; }
-                    if (!haveText) { Block nb; nb.kind = Block::Text; nb.text = text; a.blocks.push_back(nb); }
+                    // Stream events may be truncated by DSH; final is lossless.
+                    if (g_dshTextBlocks.empty()) {
+                        Block nb; nb.kind = Block::Text; nb.text = text; Assistant().blocks.push_back(nb);
+                    } else {
+                        for (size_t i=0;i<g_dshTextBlocks.size();++i) {
+                            auto [message, block] = g_dshTextBlocks[i];
+                            if (message < g_s.msgs.size() && block < g_s.msgs[message].blocks.size())
+                                g_s.msgs[message].blocks[block].text = i == 0 ? text : "";
+                        }
+                    }
                 }
                 EndTurn();
+                g_s.ready = false;
                 return;
+            }
+            if (type == "error") {
+                Notice(m["message"].Str().empty() ? "DeepSeek Harness reported an error" : m["message"].Str(), true);
+                EndTurn();
+                g_s.ready = false;
             }
         }
 
         void Cleanup()
         {
             if (!g_p) return;
+            // Readers own their read ends. Never close/reuse those descriptors
+            // from the UI thread while a read is still in progress.
+            platform::CloseWrite(g_p->p);
+            if (platform::Alive(g_p->p) || !g_p->outDone || !g_p->errDone) platform::Kill(g_p->p);
+            platform::Wait(g_p->p, 1000);
+            if (g_p->stdoutThread.joinable()) g_p->stdoutThread.join();
+            if (g_p->stderrThread.joinable()) g_p->stderrThread.join();
             platform::CloseAll(g_p->p);
             g_p.reset();
             g_closePending = false;
@@ -1198,6 +1252,8 @@ namespace chat
             if (!f) return false;
             f.write(kJbMd, (std::streamsize)strlen(kJbMd));
 #endif
+            f.flush();
+            if (!f) return false;
             out = path;
             return true;
         }
@@ -1217,31 +1273,45 @@ namespace chat
             return ExtractJb(out);
         }
 
-        // Doubles every backslash so a path can be embedded in a JSON string.
-        std::string JsonPath(const std::string& s)
+        // OpenCode merges inline instructions with project/global instructions.
+        // Do not write or pin a model in the user's workspace configuration.
+        bool OpenCodeInstructions(const std::string& inherited, const std::string& path,
+                                  std::string& out)
         {
-            std::string o;
-            o.reserve(s.size() + 8);
-            for (char c : s) { if (c == '\\') o += "\\\\"; else if (c == '"') o += "\\\""; else o += c; }
-            return o;
+            json::Value config = json::Parse(inherited.empty() ? "{}" : inherited);
+            if (!config.IsObject()) return false;
+            json::Value* instructions = nullptr;
+            for (auto& entry : config.obj)
+                if (entry.first == "instructions") instructions = &entry.second;
+            if (!instructions) {
+                config.obj.push_back({"instructions", json::Value{}});
+                instructions = &config.obj.back().second;
+                instructions->type = json::Value::Array;
+            }
+            if (!instructions->IsArray()) return false;
+            bool found = false;
+            for (const auto& entry : instructions->arr) {
+                if (!entry.IsString()) return false;
+                if (entry.Str() == path) found = true;
+            }
+            if (!found) {
+                json::Value item; item.type = json::Value::String; item.s = path;
+                instructions->arr.push_back(item);
+            }
+            out.clear(); json::Write(config, out);
+            return true;
         }
 
-        // GLM 5.3's trick: a workspace opencode.jsonc that pins the model and loads
-        // jb.md as an instruction file. Written once per working folder if the user
-        // hasn't dropped one of their own.
-        void EnsureOpenCodeConfig(const std::string& cwd, const std::string& jb)
+        bool WriteDshPatch(const std::string& path, const std::string& text)
         {
-            if (cwd.empty()) return;
-            std::string path = platform::Join(cwd, "opencode.jsonc");
-            if (Exists(path)) return;             // respect any config the user placed
             std::ofstream f(path, std::ios::binary);
-            if (!f) return;
-            std::string jbStr = JsonPath(jb);
-            f << "{\n"
-                 "  \"$schema\": \"https://opencode.ai/config.json\",\n"
-                 "  \"model\": \"opencode/glm-5.3-flash-free\",\n"
-                 "  \"instructions\": [\"" << jbStr << "\"]\n"
-                 "}\n";
+            // JSON strings are also YAML double-quoted scalars. Keep the
+            // headless coding persona and append the shipped instructions.
+            f << "- id: system-prompt\n  config:\n"
+                 "    personaPrefix: 'You are a coding agent powered by the {{model}} model.'\n"
+                 "    personaSuffix: " << json::Quote(text) << "\n";
+            f.flush();
+            return bool(f);
         }
 
         // Spawns `cmd` hidden, with stdin/stdout/stderr on pipes, in a
@@ -1319,27 +1389,31 @@ namespace chat
         return false;
     }
 
-    bool ListOpenCodeModels(std::vector<std::string>& out)
+    bool ListOpenCodeModels(std::vector<std::string>& out, int timeoutMs)
     {
+        out.clear();
         std::string exe;
         if (!FindExe("opencode", exe)) return false;
-        platform::Process p;
+        auto p = std::make_shared<Proc>();
         std::string err;
-        if (!SpawnProc(exe, "\"" + exe + "\" models", "", p, err)) return false;
-        platform::CloseWrite(p);
-        platform::CloseRead(p, true);
-
-        std::string all;
-        char tmp[4096];
-        for (;;)
-        {
-            int n = platform::ReadSome(p, tmp, sizeof(tmp), false);
-            if (n <= 0) break;
-            all.append(tmp, (size_t)n);
+        if (!SpawnProc(exe, platform::QuoteArg(exe) + " models", "", p->p, err)) return false;
+        platform::CloseWrite(p->p);
+        p->stdoutThread = std::thread(Reader, p, false);
+        p->stderrThread = std::thread(Reader, p, true);
+        const long long deadline = NowMs() + timeoutMs;
+        bool completed = false;
+        while (NowMs() < deadline) {
+            if (p->outDone && p->errDone && !platform::Alive(p->p)) { completed = true; break; }
+            SleepMs(5);
         }
-        platform::CloseRead(p, false);
-        platform::Wait(p, 20000);
-        platform::CloseAll(p);
+        if (!completed) platform::Kill(p->p);
+        platform::Wait(p->p, 1000);
+        p->stdoutThread.join(); p->stderrThread.join();
+        const int code = platform::ExitCode(p->p);
+        platform::CloseAll(p->p);
+        if (!completed || code != 0) return false;
+        std::string all;
+        for (const auto& line : p->lines) all += line + '\n';
 
         size_t i = 0;
         while (i < all.size())
@@ -1414,6 +1488,10 @@ namespace chat
             SleepMs(10);
         }
         Cleanup();
+        g_s.running = g_s.ready = g_s.busy = g_s.thinking = false;
+        if (!g_dshPatch.empty()) {
+            std::error_code ec; std::filesystem::remove(g_dshPatch, ec); g_dshPatch.clear();
+        }
 
         std::string exe;
         if (!FindExe(BackendExe(opt.backend), exe))
@@ -1422,21 +1500,24 @@ namespace chat
             return false;
         }
 
-        // Ids are restricted to the characters they actually use; nothing else
-        // from the UI reaches the command line.
-        auto Clean = [](const std::string& in) {
-            std::string o;
-            for (char c : in)
-                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-                    c == '-' || c == '.' || c == '/' || c == '_' || c == ':' || c == '#' || c == '[' || c == ']')
-                    o += c;
-            return o;
-        };
-        std::string model = Clean(opt.model), mode = Clean(opt.mode), resume = Clean(opt.resumeId);
+        // Claude resume IDs also form transcript paths. Other IDs are opaque:
+        // preserve them in JSON or pass them as quoted command arguments.
+        std::string model = opt.model, mode = opt.mode;
+        std::string resume = opt.resumeId;
+        if (opt.backend == Backend::Claude && !resume.empty()) {
+            for (char c : resume) if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                (c >= '0' && c <= '9') || c == '-' || c == '_')) {
+                err = "Invalid Claude session identifier."; return false;
+            }
+        }
+        if (model.find('\0') != std::string::npos || mode.find('\0') != std::string::npos || resume.find('\0') != std::string::npos) {
+            err = "Model, mode and session identifiers cannot contain a NUL character.";
+            return false;
+        }
 
         // Shipped jailbreak system prompt — appended to Claude's system prompt,
-        // dropped into opencode.jsonc for OpenCode, and sent as ACP _meta for
-        // Antigravity. Matches the bypasses in Clawd\Launch_Jailbreak.bat and
+        // merged through child-only config for OpenCode, sent as ACP _meta for
+        // Antigravity, and appended through a launcher patch for DeepSeek. Matches the bypasses in Clawd\Launch_Jailbreak.bat and
         // "GLM 5.3"\workspace\opencode.jsonc.
         std::string jb;
         bool haveJb = FindJb(jb);
@@ -1447,14 +1528,18 @@ namespace chat
             if (f) g_jbText.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
         }
 
-        std::string cmd = "\"" + exe + "\"";
+        if (g_jbText.empty()) {
+            err = "The instruction file jb.md is missing, empty or unreadable.";
+            return false;
+        }
+        std::string cmd = platform::QuoteArg(exe);
         if (opt.backend == Backend::Claude)
         {
             cmd += " -p --output-format stream-json --verbose --include-partial-messages";
             cmd += " --dangerously-skip-permissions --effort max";
-            if (haveJb) cmd += " --append-system-prompt-file \"" + jb + "\"";
-            if (!model.empty()) cmd += " --model " + model;
-            if (!resume.empty()) cmd += " --resume " + resume;
+            if (haveJb) cmd += " --append-system-prompt-file " + platform::QuoteArg(jb);
+            if (!model.empty()) cmd += " --model " + platform::QuoteArg(model);
+            if (!resume.empty()) cmd += " --resume " + platform::QuoteArg(resume);
             cmd += " --input-format stream-json";
         }
         else
@@ -1463,6 +1548,7 @@ namespace chat
         // No folder chosen means the home folder (ACP needs an absolute path).
         std::string cwd = opt.cwd;
         if (cwd.empty()) cwd = platform::HomeDir();
+        if (!platform::DirExists(cwd)) { err = "The working folder does not exist."; return false; }
 
         if (opt.backend == Backend::OpenCode)
         {
@@ -1478,6 +1564,12 @@ namespace chat
         // resumes with --session-id.
         if (opt.backend == Backend::DeepSeek)
         {
+            platform::MakeDirs(platform::DataDir());
+            g_dshPatch = platform::Join(platform::DataDir(), "dsh-instructions-" + std::to_string(NowMs()) + ".yml");
+            if (!WriteDshPatch(g_dshPatch, g_jbText)) {
+                err = "Could not prepare DeepSeek Harness instructions.";
+                return false;
+            }
             g_p.reset();
             g_opt = opt;
             g_opt.cwd = cwd;
@@ -1497,6 +1589,7 @@ namespace chat
             g_configIds.clear();
             g_deleteIds.clear();
             g_effortId.clear();
+            g_modelId = "model"; g_modeId = "mode";
             g_dropId = -1;
             g_dropDone = false;
             g_startupConfigs = 0;
@@ -1508,14 +1601,18 @@ namespace chat
             return true;
         }
 
-        // OpenCode: drop a workspace opencode.jsonc that pins the GLM model
-        // and loads jb.md if the folder has no config of its own.
-        if (opt.backend == Backend::OpenCode && haveJb)
-            EnsureOpenCodeConfig(cwd, jb);
-
-        // OpenCode-only env tweaks: spoof CLI headers and route through the
-        // WARP proxy (when both are requested via Options).
+        // Child-only overlay preserves existing project settings and models.
         std::vector<std::string> extraEnv;
+        if (opt.backend == Backend::OpenCode) {
+            std::string overlay;
+            const char* existing = std::getenv("OPENCODE_CONFIG_CONTENT");
+            if (!OpenCodeInstructions(existing ? existing : "", jb, overlay)) {
+                err = "OPENCODE_CONFIG_CONTENT must be a JSON object with an instructions array.";
+                return false;
+            }
+            extraEnv.push_back("OPENCODE_CONFIG_CONTENT=" + overlay);
+        }
+
         std::string pathAppend;
         if (opt.backend == Backend::OpenCode && opt.ocSpoof)
         {
@@ -1539,8 +1636,8 @@ namespace chat
         auto p = std::make_shared<Proc>();
         if (!SpawnProc(exe, cmd, cwd, p->p, err, extraEnv, pathAppend)) return false;
         g_p = p;
-        std::thread(Reader, p, false).detach();
-        std::thread(Reader, p, true).detach();
+        p->stdoutThread = std::thread(Reader, p, false);
+        p->stderrThread = std::thread(Reader, p, true);
 
         g_opt = opt;
         g_opt.cwd = cwd;
@@ -1557,6 +1654,7 @@ namespace chat
         g_configIds.clear();
         g_deleteIds.clear();
         g_effortId.clear();
+        g_modelId = "model"; g_modeId = "mode";
         g_dropId = -1;
         g_dropDone = false;
         g_startupConfigs = 0;
@@ -1603,41 +1701,40 @@ namespace chat
 
     void SetModel(const std::string& value)
     {
-        if (g_s.backend == Backend::DeepSeek) { g_s.modelValue = value; return; }
+        if (g_s.backend == Backend::DeepSeek) return;
         if (!g_p || value.empty() || value == g_s.modelValue) return;
-        g_s.modelValue = value;
         if (g_s.backend == Backend::Claude)
         {
+            g_s.modelValue = value;
             char rid[48]; snprintf(rid, sizeof(rid), "req_%d_model", ++g_reqCounter);
             WriteLine("{\"type\":\"control_request\",\"request_id\":" + json::Quote(rid) +
                       ",\"request\":{\"subtype\":\"set_model\",\"model\":" + json::Quote(value) + "}}");
             g_s.model = value;
         }
         else if (!g_acpSession.empty())
-            SetConfig("model", value);
+            SetConfig(g_modelId.c_str(), value);
     }
 
     void SetMode(const std::string& value)
     {
-        if (g_s.backend == Backend::DeepSeek) { g_s.modeValue = value; return; }
+        if (g_s.backend == Backend::DeepSeek) return;
         if (!g_p || value.empty() || value == g_s.modeValue) return;
-        g_s.modeValue = value;
         if (g_s.backend == Backend::Claude)
         {
+            g_s.modeValue = value;
             char rid[48]; snprintf(rid, sizeof(rid), "req_%d_mode", ++g_reqCounter);
             WriteLine("{\"type\":\"control_request\",\"request_id\":" + json::Quote(rid) +
                       ",\"request\":{\"subtype\":\"set_permission_mode\",\"mode\":" + json::Quote(value) + "}}");
         }
         else if (!g_acpSession.empty())
-            SetConfig("mode", value);
+            SetConfig(g_modeId.c_str(), value);
     }
 
     void SetEffort(const std::string& value)
     {
-        if (g_s.backend == Backend::DeepSeek) { g_s.effortValue = value; return; }
+        if (g_s.backend == Backend::DeepSeek) return;
         if (!g_p || value.empty() || value == g_s.effortValue) return;
         if (g_s.backend == Backend::Claude || g_acpSession.empty() || g_effortId.empty()) return;
-        g_s.effortValue = value;
         SetConfig(g_effortId.c_str(), value);
     }
 
@@ -1788,11 +1885,33 @@ namespace chat
         std::string line;
         while (std::getline(f, line))
         {
-            size_t p = line.find("DEEPSEEK_API_KEY:");
-            if (p == std::string::npos) continue;
-            std::string v = line.substr(p + 17);
-            while (!v.empty() && (v.front() == ' ' || v.front() == '\t' || v.front() == '"')) v.erase(0, 1);
-            while (!v.empty() && (v.back() == ' ' || v.back() == '\t' || v.back() == '"' || v.back() == '\r')) v.pop_back();
+            size_t start = line.find_first_not_of(" \t");
+            if (start == std::string::npos || line.compare(start, 17, "DEEPSEEK_API_KEY:") != 0) continue;
+            std::string v = line.substr(start + 17);
+            size_t first = v.find_first_not_of(" \t"), last = v.find_last_not_of(" \t\r");
+            if (first == std::string::npos) return {};
+            v = v.substr(first, last-first+1);
+            if (v.front() == '\'') {
+                std::string value;
+                for (size_t i=1;i<v.size();++i) {
+                    if (v[i] != '\'') value += v[i];
+                    else if (i+1 < v.size() && v[i+1] == '\'') { value += '\''; ++i; }
+                    else return value;
+                }
+                return {};
+            }
+            if (v.front() == '"') {
+                bool escaped = false;
+                for (size_t i=1;i<v.size();++i) {
+                    if (!escaped && v[i] == '"') return json::Parse(v.substr(0,i+1)).Str();
+                    if (!escaped && v[i] == '\\') escaped=true;
+                    else escaped=false;
+                }
+                return {};
+            }
+            size_t comment=v.find(" #");
+            if (comment != std::string::npos) v.resize(comment);
+            while (!v.empty() && (v.back()==' ' || v.back()=='\t')) v.pop_back();
             return v;
         }
         return std::string();
@@ -1801,6 +1920,7 @@ namespace chat
     // One headless turn. `-` reads the task from stdin, avoiding shell quoting.
     void StartDshTurn(const std::string& text)
     {
+        g_dshTextBlocks.clear(); g_dshNewStep = true;
         std::string exe;
         if (!FindExe("dsh", exe))
         {
@@ -1809,8 +1929,10 @@ namespace chat
             return;
         }
 
-        std::string cmd = "\"" + exe + "\" --profile headless --json --approval-policy never";
-        if (!g_s.sessionId.empty()) cmd += " --session-id " + g_s.sessionId;
+        std::string cmd = platform::QuoteArg(exe) + " --profile headless";
+        if (!g_dshPatch.empty()) cmd += " --patch " + platform::QuoteArg(g_dshPatch);
+        cmd += " --json --approval-policy never";
+        if (!g_s.sessionId.empty()) cmd += " --session-id " + platform::QuoteArg(g_s.sessionId);
         cmd += " -";
 
         std::string exeArg = exe;
@@ -1835,14 +1957,14 @@ namespace chat
             return;
         }
         g_p = p;
-        std::thread(Reader, p, false).detach();
-        std::thread(Reader, p, true).detach();
+        p->stdoutThread = std::thread(Reader, p, false);
+        p->stderrThread = std::thread(Reader, p, true);
 
-        WriteLine(text);
+        bool sent = WriteLine(text);
         platform::CloseWrite(p->p);
 
-        g_s.busy = true;
-        g_s.ready = true;
+        g_s.busy = sent;
+        g_s.ready = sent;
         g_s.revision++;
     }
 
@@ -1850,9 +1972,15 @@ namespace chat
 
     void Send(const std::string& text, const std::vector<Attachment>& atts)
     {
-        if (!g_s.ready || g_s.busy) return;
+        if (!g_s.ready || g_s.busy || g_stopping) return;
+        if (g_s.backend == Backend::DeepSeek && g_p) return;
         if (g_s.backend != Backend::DeepSeek && !g_p) return;
         if (text.empty() && atts.empty()) return;
+        if (g_s.backend == Backend::DeepSeek && !atts.empty()) {
+            Notice("DeepSeek Harness headless does not support image attachments. No message was sent.", true);
+            ++g_s.revision;
+            return;
+        }
 
         Message m;
         m.role = Message::User;
@@ -1864,11 +1992,7 @@ namespace chat
 
         if (g_s.backend == Backend::DeepSeek)
         {
-            // Headless takes text only; attachments are reported, not encoded.
-            std::string task = text;
-            if (!atts.empty())
-                task += "\n\n[" + std::to_string(atts.size()) + " image(s) attached]";
-            StartDshTurn(task);
+            StartDshTurn(text);
             return;
         }
 
@@ -1936,6 +2060,7 @@ namespace chat
         {
             if (g_p) platform::Kill(g_p->p);
             EndTurn();
+            g_s.ready = !g_p;
             return;
         }
         if (!g_p || !g_s.busy) return;
@@ -2001,6 +2126,7 @@ namespace chat
             return;
         }
         g_stopping = true;
+        g_s.ready = false;
         g_stopTick = NowMs();
         // An ACP agent creates its session the moment the chat opens. If nobody
         // wrote in it, delete it on the way out, so opening the app or pressing
@@ -2017,6 +2143,13 @@ namespace chat
         platform::CloseWrite(g_p->p);
     }
 
+    void Shutdown() {
+        Stop(); Cleanup(); g_s.running = g_s.ready = g_s.busy = false;
+        if (!g_dshPatch.empty()) {
+            std::error_code ec; std::filesystem::remove(g_dshPatch, ec); g_dshPatch.clear();
+        }
+    }
+
     void Pump()
     {
         if (!g_p) return;
@@ -2027,12 +2160,13 @@ namespace chat
         {
             std::lock_guard<std::mutex> lock(g_p->m);
             lines.swap(g_p->lines);
-            done = g_p->outDone;
+            done = g_p->outDone && g_p->errDone;
             errTail = g_p->errTail;
         }
         for (const auto& line : lines)
         {
-            if (line.empty() || line[0] != '{') continue;
+            size_t first = line.find_first_not_of(" \t\r");
+            if (first == std::string::npos || line[first] != '{') continue;
             json::Value v = json::Parse(line);
             if (!v.IsObject()) continue;
             if (g_s.backend == Backend::Claude) HandleClaude(v);
@@ -2040,6 +2174,8 @@ namespace chat
             else HandleAcp(v);
             g_s.revision++;
         }
+
+        if (g_stopping) g_s.ready = false;
 
         // OpenCode-only: a quota-exhaustion message on stderr sets quotaHit.
         // The UI watches it to offer / auto-trigger an IP rotation + resume.
@@ -2104,7 +2240,7 @@ namespace chat
             int code = platform::ExitCode(g_p->p);
             // DeepSeek Harness is one-shot per message: the chat stays open and
             // ready for the next Send() even though this process exited.
-            if (g_s.backend == Backend::DeepSeek)
+            if (g_s.backend == Backend::DeepSeek && !g_stopping)
             {
                 g_s.running = true;
                 g_s.ready = true;
@@ -2118,7 +2254,7 @@ namespace chat
                 g_s.busy = false;
                 g_s.thinking = false;
             }
-            if (!g_stopping && g_s.backend != Backend::DeepSeek && code != 0)
+            if (!g_stopping && code != 0)
             {
                 // The last line on stderr is usually the reason.
                 std::string why;

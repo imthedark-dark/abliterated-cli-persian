@@ -629,6 +629,7 @@ static int Run()
         ::Sleep(20);
     }
 
+    chat::Shutdown();
     SaveSettings();
     g_ime.Cancel(g_hwnd);
     ImGui_ImplDX11_Shutdown();

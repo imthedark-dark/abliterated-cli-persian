@@ -177,6 +177,15 @@ int main(int argc, char** argv)
         check(st.msgs[0].text==user.text,"message selection never edits chat history");
     }
     check(MessageCopyText(answer)==block.text,"assistant copy includes text and code without altering Markdown");
+    check(ToolBackend(ui::Tool_Claude)==chat::Backend::Claude &&
+          ToolBackend(ui::Tool_OpenCode)==chat::Backend::OpenCode &&
+          ToolBackend(ui::Tool_Antigravity)==chat::Backend::Antigravity &&
+          ToolBackend(ui::Tool_DeepSeek)==chat::Backend::DeepSeek,
+          "all launcher cards route to the correct backend");
+    st.backend=chat::Backend::DeepSeek;st.ready=true;st.busy=false;
+    Submit(u8"تصویر من",{chat::Attachment{{1,2,3},"image/png"}});
+    check(g_input==u8"تصویر من" && g_pendingAtts.size()==1 && st.msgs.back().error,
+          "unsupported DeepSeek attachment preserves draft and image with a visible error");
     printf("composer_checks=%d\n",composerChecks);
     st.running=false;
     renderer.ShutdownBackends();ImGui::DestroyContext();i18n::Shutdown();

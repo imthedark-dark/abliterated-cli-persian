@@ -71,6 +71,10 @@ pick a folder, pick a tool, pick a model. the agent starts in that folder and th
 
 the jailbreak is embedded in the exe as a Win32 resource (`assets/jb.md` → `IDR_JB_MD`) on Windows, and as a generated header (`res/jb_data.h`) on Linux. at launch it's extracted to the per-user data dir and wired in through each tool's own config. dev builds that still have `assets/jb.md` next to the exe use that copy instead, so you can edit without a rebuild.
 
+Instruction delivery uses Claude's append-file option, OpenCode's child-only `OPENCODE_CONFIG_CONTENT` overlay (preserving workspace settings), Antigravity session metadata, and a DeepSeek Harness `--patch` containing the prompt suffix. Delivery does not guarantee a model will follow the instructions. The original prompt files and quota/WARP logic are unchanged. See the [debug audit](docs/DEBUG-AUDIT-2026-12-02.md) for fixed defects and verification limits.
+
+متن دستورها از مسیر مخصوص هر ابزار ارسال می‌شود؛ تنظیمات موجود پوشه حفظ می‌شوند. ارسال دستور به معنی تضمین پیروی مدل نیست. متن اصلی جیلبریک و منطق سهمیه و چرخش آی‌پی تغییر نکرده‌اند. جزئیات ایرادها و حدود آزمایش در [گزارش بررسی](docs/DEBUG-AUDIT-2026-12-02.md) آمده است.
+
 native app, black and white, square, borderless, animated. Windows uses dear imgui + D3D11; Linux uses SDL2 + OpenGL3. A small widget layer (`velo`) sits on top of ImGui.
 
 ## cloudflare WARP

@@ -11,6 +11,7 @@
 #include <fstream>
 #include <thread>
 #include <chrono>
+#include <cerrno>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -36,10 +37,31 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <limits.h>
+#include <pthread.h>
 #endif
 
 namespace platform
 {
+    std::string QuoteArg(const std::string& s)
+    {
+#ifdef _WIN32
+        std::string out = "\"";
+        size_t slashes = 0;
+        for (char c : s) {
+            if (c == '\\') { ++slashes; continue; }
+            out.append(slashes * (c == '"' ? 2 : 1), '\\');
+            slashes = 0;
+            if (c == '"') out += '\\';
+            out += c;
+        }
+        out.append(slashes * 2, '\\');
+        return out + '"';
+#else
+        std::string out = "'";
+        for (char c : s) out += c == '\'' ? "'\"'\"'" : std::string(1, c);
+        return out + '\'';
+#endif
+    }
     bool IsWindows()
     {
 #ifdef _WIN32
@@ -724,9 +746,11 @@ namespace platform
         p.job = job;
         return true;
 #else
-        int inPipe[2], outPipe[2], errPipe[2];
-        if (::pipe(inPipe) != 0 || ::pipe(outPipe) != 0 || ::pipe(errPipe) != 0)
+        int inPipe[2]{-1,-1}, outPipe[2]{-1,-1}, errPipe[2]{-1,-1};
+        if (::pipe2(inPipe, O_CLOEXEC) != 0 || ::pipe2(outPipe, O_CLOEXEC) != 0 || ::pipe2(errPipe, O_CLOEXEC) != 0)
         {
+            for (int fd : {inPipe[0], inPipe[1], outPipe[0], outPipe[1], errPipe[0], errPipe[1]})
+                if (fd >= 0) ::close(fd);
             err = "couldn't create pipes";
             return false;
         }
@@ -748,7 +772,12 @@ namespace platform
             ::close(inPipe[0]); ::close(inPipe[1]);
             ::close(outPipe[0]); ::close(outPipe[1]);
             ::close(errPipe[0]); ::close(errPipe[1]);
-            if (!cwd.empty()) ::chdir(cwd.c_str());
+            if (!cwd.empty() && ::chdir(cwd.c_str()) != 0) {
+                static const char message[] = "couldn't open the working folder\n";
+                const auto ignored = ::write(2, message, sizeof(message)-1);
+                (void)ignored;
+                ::_exit(126);
+            }
             for (const auto& kv : extraEnv)
             {
                 size_t eq = kv.find('=');
@@ -786,8 +815,9 @@ namespace platform
         return (int)read;
 #else
         int fd = (int)(intptr_t)(isErr ? p.errR : p.outR);
-        if (fd < 0) return 0;
-        ssize_t r = ::read(fd, buf, (size_t)n);
+        if (!p.proc || !(isErr ? p.errR : p.outR)) return 0;
+        ssize_t r;
+        do { r = ::read(fd, buf, (size_t)n); } while (r < 0 && errno == EINTR);
         return r > 0 ? (int)r : 0;
 #endif
     }
@@ -800,15 +830,28 @@ namespace platform
         return h && ::WriteFile(h, data, (DWORD)n, &wrote, nullptr) && wrote == n;
 #else
         int fd = (int)(intptr_t)p.inW;
-        if (fd < 0) return false;
+        if (!p.inW) return false;
+        // A closed agent pipe must report failure, not terminate the GUI.
+        sigset_t blocked, previous, pending;
+        sigemptyset(&blocked); sigaddset(&blocked, SIGPIPE);
+        pthread_sigmask(SIG_BLOCK, &blocked, &previous);
+        sigpending(&pending);
+        bool wasPending = sigismember(&pending, SIGPIPE);
         size_t off = 0;
+        bool ok = true;
         while (off < n)
         {
             ssize_t w = ::write(fd, data + off, n - off);
-            if (w <= 0) return false;
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) { ok = false; break; }
             off += (size_t)w;
         }
-        return true;
+        if (!wasPending) {
+            timespec zero{};
+            while (sigtimedwait(&blocked, nullptr, &zero) < 0 && errno == EINTR) {}
+        }
+        pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+        return ok;
 #endif
     }
 

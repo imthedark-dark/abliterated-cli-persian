@@ -981,6 +981,7 @@ namespace
 
         int len = (int)strlen(g_status);
         int shown = t.Animations ? VMin(len, (int)(g_statusT * 70.0f)) : len;
+        while (shown > 0 && shown < len && (static_cast<unsigned char>(g_status[shown]) & 0xC0) == 0x80) --shown;
         char buf[192]; memcpy(buf, g_status, shown); buf[shown] = 0;
 
         float size = 12.0f;
@@ -2078,6 +2079,13 @@ namespace
     {
         if (!IsClaude() && msg == "/new") { StartChat(); return; }
         if (!IsClaude() && msg == "/sessions") { g_sideTab = 1; g_historyFor = -1; return; }
+        if (chat::Get().backend == chat::Backend::DeepSeek && !atts.empty()) {
+            // Keep the draft and images: headless has no image transport.
+            ComposerSet(msg, false);
+            g_pendingAtts = atts;
+            chat::Send(msg, atts); // visible explanation, no backend request
+            return;
+        }
         chat::Send(msg, atts);
         g_forceScroll = true;
     }

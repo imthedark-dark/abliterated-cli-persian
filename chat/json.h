@@ -186,6 +186,8 @@ namespace json
         Value v;
         detail::Parser ps{ text.data(), text.data() + text.size() };
         if (!ps.Val(v, 0)) return Value();
+        ps.Ws();
+        if (ps.p != ps.end) return Value();
         return v;
     }
 

@@ -28,6 +28,8 @@ namespace platform
     bool MakeDirs(const std::string& p);
     std::string Join(const std::string& a, const std::string& b);
     std::string BaseName(const std::string& p);
+    // One literal argument for Spawn's platform command line (never a command).
+    std::string QuoteArg(const std::string& s);
 
     // Finds name.exe / name.cmd / name.bat on PATH (Windows) or an executable
     // named `name` on PATH (Linux).
