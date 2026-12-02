@@ -7,7 +7,7 @@ static void TestSystemInput(Frame frame, char* input, char* second, ImGuiID& id,
 {
     const HKL previous=GetKeyboardLayout(0);
     const HWND foreground=GetForegroundWindow();
-    const std::string clipboardBefore=ImGui::GetClipboardText();
+    const std::string clipboardBefore=ClipboardText();
     const HKL persian=LoadKeyboardLayoutW(L"00050429",0);
     const HKL english=LoadKeyboardLayoutW(L"00000409",0);
     Check(persian && english,"system: Persian and English keyboard layouts available");
@@ -58,7 +58,7 @@ static void TestSystemInput(Frame frame, char* input, char* second, ImGuiID& id,
         layout(english);text(L" abc 123");
         const std::string mixed=u8"سلام می‌روم ۱۲۳ abc 123";
         Check(input==mixed,"system: mixed keyboard layouts preserve logical order");
-        key('A',2);key('C',2);Check(std::string(ImGui::GetClipboardText())==mixed,"system: native copy preserves Unicode");
+        key('A',2);key('C',2);Check(ClipboardText()==mixed,"system: native copy preserves Unicode");
         frame(2);pump();key('A',2);key('V',2);Check(second==mixed,"system: paste into second input");
         frame(1);pump();clear();layout(persian);text(L"سلام");
         key(VK_RIGHT);text(L"ب");Check(std::string(input)==u8"سلابم","system: visual RTL caret insertion");
@@ -79,7 +79,7 @@ static void TestSystemInput(Frame frame, char* input, char* second, ImGuiID& id,
         key(VK_LEFT,1);state=ImGui::GetInputTextState(id);
         Check(state && state->HasSelection() && abs(state->GetSelectionEnd()-state->GetSelectionStart())==2,
               "system: Shift+Left selects one Persian character");
-        key('C',2);Check(std::string(ImGui::GetClipboardText())==u8"س","system: copy visual selection");
+        key('C',2);Check(ClipboardText()==u8"س","system: copy visual selection");
         key(VK_DELETE);Check(std::string(input)==u8"لام","system: Delete removes selected character");
         key('Z',2);Check(std::string(input)==u8"سلام","system: undo selected deletion");
         key(VK_END);state=ImGui::GetInputTextState(id);

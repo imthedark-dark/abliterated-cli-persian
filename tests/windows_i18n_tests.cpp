@@ -12,6 +12,12 @@ static void Check(bool value,const char* name)
     if(!value) { ++failures; fprintf(stderr,"FAIL: %s\n",name); }
 }
 
+static std::string ClipboardText()
+{
+    const char* value=ImGui::GetClipboardText();
+    return value ? value : "";
+}
+
 #include "windows_system_input.h"
 
 int main(int argc,char** argv)
@@ -32,7 +38,7 @@ int main(int argc,char** argv)
     Check(body!=nullptr && i18n::Ready(),"host font loading and shaped loader");
     if(!body)return 2;
     ImGui_ImplWin32_Init(g_hwnd);ImGui_ImplDX11_Init(g_device,g_context);
-    const std::string originalClipboard=ImGui::GetClipboardText();
+    const std::string originalClipboard=ClipboardText();
     auto mixed=i18n::LayoutText(u8"سلام ABC 123",20);
     Check(mixed->lines.size()==1 && mixed->lines[0].rtl,"mixed RTL base");
     float a=-1,b=-1,c=-1;
@@ -87,7 +93,7 @@ int main(int argc,char** argv)
         ImGui::GetIO().AddKeyEvent(ImGuiKey_LeftArrow,false);frame();
         state->SelectAll();
         ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl,true);ImGui::GetIO().AddKeyEvent(ImGuiKey_C,true);frame();
-        Check(std::string(ImGui::GetClipboardText())==u8"سلام دنیا","native clipboard has logical Persian");
+        Check(ClipboardText()==u8"سلام دنیا","native clipboard has logical Persian");
         ImGui::GetIO().AddKeyEvent(ImGuiKey_C,false);frame();
         ImGui::SetClipboardText(u8"می‌روم 123");
         ImGui::GetIO().AddKeyEvent(ImGuiKey_V,true);frame();

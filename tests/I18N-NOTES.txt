@@ -91,7 +91,7 @@ Win32/Direct3D 11 via tests/test_renderer.h. The native host fixture additionall
 uses SendInput scan codes and pointer events through the OS message queue,
 Persian Standard (00050429) / English layouts, native clipboard, undo/redo,
 focus loss and Enter. It temporarily focuses its own window; do not type or
-change the clipboard while running it. The original clipboard is restored.
+change the clipboard while running it. The original clipboard text is restored (non-text formats are not preserved).
 IME lifecycle message tests are synthetic; an installed composing IME engine
 and native candidate popup have NOT been certified. Persian keyboard entry is
 system-tested separately and must not be presented as IME candidate testing.
