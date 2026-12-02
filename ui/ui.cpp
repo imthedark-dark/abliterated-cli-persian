@@ -1586,6 +1586,54 @@ namespace
         return 22.0f;
     }
 
+    std::string MessageCopyText(const chat::Message& message)
+    {
+        if (message.role != chat::Message::Assistant) return message.text;
+        std::string text;
+        for (const auto& block : message.blocks)
+            if (block.kind == chat::Block::Text && !block.text.empty())
+            {
+                if (!text.empty()) text += '\n';
+                text += block.text;
+            }
+        return text;
+    }
+
+    void MessageTextMenu(const chat::Message& message, int index)
+    {
+        // Keep the formatted chat intact; a snapshot allows selecting raw text
+        // even while the assistant continues streaming the original message.
+        static std::vector<char> snapshot;
+        if (ImGui::BeginItemTooltip())
+        {
+            ImGui::TextUnformatted("Right-click to select or copy text");
+            ImGui::EndTooltip();
+        }
+        ImGui::PushID(index);
+        if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right))
+        {
+            const std::string text = MessageCopyText(message);
+            snapshot.assign(text.begin(), text.end()); snapshot.push_back(0);
+            ImGui::OpenPopup("Select / copy text");
+        }
+        const ImVec2 display = ImGui::GetIO().DisplaySize;
+        ImGui::SetNextWindowSize(ImVec2(VMin(650.0f, display.x - 30), VMin(360.0f, display.y - 30)));
+        if (ImGui::BeginPopup("Select / copy text"))
+        {
+            if (snapshot.empty()) snapshot.push_back(0);
+            if (ImGui::Button("Copy all")) ImGui::SetClipboardText(snapshot.data());
+            ImGui::SameLine();
+            ImGui::TextUnformatted("Drag to select; Ctrl+C to copy");
+#ifdef ABLITERATED_I18N
+            i18n::InputTextMultiline("##messagecopy", snapshot.data(), snapshot.size(), ImGui::GetContentRegionAvail(), ImGuiInputTextFlags_ReadOnly);
+#else
+            ImGui::InputTextMultiline("##messagecopy", snapshot.data(), snapshot.size(), ImGui::GetContentRegionAvail(), ImGuiInputTextFlags_ReadOnly);
+#endif
+            ImGui::EndPopup();
+        }
+        ImGui::PopID();
+    }
+
     // The scrolling area spans the main pane (so its scrollbar sits at the
     // edge); the conversation is a `colW` column centred in it.
     void Messages(ImVec2 mn, ImVec2 mx, float viewA, float colW)
@@ -1675,6 +1723,7 @@ namespace
 
             ImGui::SetCursorScreenPos(ImVec2(o.x, p.y));
             ImGui::Dummy(ImVec2(w, h + 16.0f));
+            MessageTextMenu(m, int(mi));
         }
 
         // Working indicator, while nothing is visibly streaming.
@@ -1722,13 +1771,21 @@ namespace
         g_focusInput = true;
     }
 
+    enum class ComposerEdit { None, Cut, Paste, SelectAll };
+    ComposerEdit g_composerEdit = ComposerEdit::None;
+    int g_compSelectionStart = 0, g_compSelectionEnd = 0;
+    std::string g_compPaste;
+
     int ComposeCallback(ImGuiInputTextCallbackData* d)
     {
         if (d->EventFlag == ImGuiInputTextFlags_CallbackCharFilter)
         {
-            // Enter arrives here as '\n'. Plain Enter sends (and is dropped from
-            // the text); Shift+Enter is let through as the new line.
-            if (d->EventChar == '\n' && !ImGui::GetIO().KeyShift) { g_enterHit = true; return 1; }
+            // Clipboard newlines also pass through this filter. Only an actual
+            // unmodified Enter key may send; pasted text must remain verbatim.
+            const auto& io = ImGui::GetIO();
+            if (d->EventChar == '\n' && !io.KeyShift && !io.KeyCtrl && !io.KeyAlt && !io.KeySuper &&
+                (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)))
+            { g_enterHit = true; return 1; }
             return 0;
         }
         if (g_pendingSet)
@@ -1737,7 +1794,54 @@ namespace
             d->InsertChars(0, g_pending.c_str());
             g_pendingSet = false;
         }
+        if (g_composerEdit == ComposerEdit::SelectAll)
+            d->SelectAll();
+        else if (g_composerEdit == ComposerEdit::Cut || g_composerEdit == ComposerEdit::Paste)
+        {
+            int start = VMin(g_compSelectionStart, g_compSelectionEnd);
+            int end = VMax(g_compSelectionStart, g_compSelectionEnd);
+            start = VMax(0, VMin(start, d->BufTextLen));
+            end = VMax(start, VMin(end, d->BufTextLen));
+            d->DeleteChars(start, end - start);
+            if (g_composerEdit == ComposerEdit::Paste)
+            {
+                size_t count = std::min(g_compPaste.size(), size_t(d->BufSize - d->BufTextLen - 1));
+                // Truncate at a UTF-8 boundary, just like native clipboard paste.
+                while (count < g_compPaste.size() && count > 0 && (static_cast<unsigned char>(g_compPaste[count]) & 0xC0) == 0x80) --count;
+                d->InsertChars(start, g_compPaste.data(), g_compPaste.data() + count);
+            }
+        }
+        g_composerEdit = ComposerEdit::None;
+        g_compSelectionStart = d->SelectionStart;
+        g_compSelectionEnd = d->SelectionEnd;
         return 0;
+    }
+
+    bool PasteClipboardImage();
+
+    void ComposerContextMenu(bool canType)
+    {
+        if (!ImGui::BeginPopupContextItem("##composemenu")) return;
+        int start = VMax(0, VMin(g_compSelectionStart, g_compSelectionEnd));
+        int end = VMin(int(strlen(g_input)), VMax(g_compSelectionStart, g_compSelectionEnd));
+        bool selected = end > start;
+        if (ImGui::MenuItem("Copy", "Ctrl+C", false, selected))
+            ImGui::SetClipboardText(std::string(g_input + start, end - start).c_str());
+        if (ImGui::MenuItem("Cut", "Ctrl+X", false, canType && selected))
+        {
+            ImGui::SetClipboardText(std::string(g_input + start, end - start).c_str());
+            g_composerEdit = ComposerEdit::Cut; g_focusInput = true;
+        }
+        if (ImGui::MenuItem("Paste", "Ctrl+V", false, canType))
+        {
+            const char* text = ImGui::GetClipboardText();
+            if (text && *text)
+            { g_compPaste = text; g_composerEdit = ComposerEdit::Paste; g_focusInput = true; }
+            PasteClipboardImage();
+        }
+        if (ImGui::MenuItem("Select all", "Ctrl+A", false, g_input[0] != 0))
+        { g_composerEdit = ComposerEdit::SelectAll; g_focusInput = true; }
+        ImGui::EndPopup();
     }
 
     // ------------------------------------------------------- image attachments
@@ -2028,8 +2132,7 @@ namespace
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2.0f, 2.0f));
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
         ImGui::PushFont(g_body, 14.5f);
-        if (g_focusInput && canType) { ImGui::SetKeyboardFocusHere(); g_focusInput = false; }
-        ImGui::BeginDisabled(!canType);
+        if (g_focusInput) { ImGui::SetKeyboardFocusHere(); g_focusInput = false; }
         // Keys: plain Enter is caught by the char filter (ComposeCallback) and
         // sends; Shift+Enter gets through as a new line; Ctrl+Enter validates
         // the input (the return value) and queues.
@@ -2041,10 +2144,11 @@ namespace
 #endif
                                                    ImVec2(bmx.x - inMn.x - 13.0f, VMax(20.0f, bmx.y - footH - 4.0f - inMn.y)),
                                                    ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackAlways |
-                                                   ImGuiInputTextFlags_CallbackCharFilter, ComposeCallback);
+                                                   ImGuiInputTextFlags_CallbackCharFilter |
+                                                   (canType ? 0 : ImGuiInputTextFlags_ReadOnly), ComposeCallback);
         bool enter = g_enterHit;
-        ImGui::EndDisabled();
         ImGui::GetStateStorage()->SetBool(ImGui::GetID("##composeactive"), ImGui::IsItemActive());
+        ComposerContextMenu(canType);
         ImGui::PopFont();
         ImGui::PopStyleVar(2);
         ImGui::PopStyleColor(3);

@@ -38,26 +38,129 @@ int main(int argc, char** argv)
     block.text=u8"## پاسخ فارسی\nحروف فارسی باید متصل باشند. می‌روم و میروم دو شکل متفاوت دارند.\nمتن ترکیبی با OpenGL 123 و سَلَام نیز نمایش داده می‌شود.\n```cpp\n// توضیح فارسی\nint count = 123;\n```";
     answer.blocks.push_back(block);st.msgs.push_back(answer);
     snprintf(g_input,sizeof(g_input),"%s",u8"این متن هنوز ارسال نشده است؛ فارسی و English 456.\nمی‌توانم فارسی بنویسم و متن اصلی را کپی کنم.");
-    int failures=0;
-    for(int frame=0;frame<3;++frame)
+    int failures=0, frames=0;
+    ImGuiID composerId=0;
+    auto frame=[&]()
     {
-        renderer.NewFrame();ImGui::NewFrame();
+        ++frames;
+        renderer.NewFrame(false);ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(0,0));ImGui::SetNextWindowSize(ImVec2(1000,700));
         ImGui::Begin("ui fixture",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoSavedSettings);
         Text(ImGui::GetWindowDrawList(),semi,20,ImVec2(30,20),IM_COL32_WHITE,u8"آزمایش رابط واقعی — abliterated.cli");
         Messages(ImVec2(10,65),ImVec2(990,465),1,900);
         Composer(ImVec2(50,490),ImVec2(950,670),1);
+        composerId=ImGui::GetID("##compose");
         ImGui::End();ImGui::Render();
         renderer.Render();
         if(!renderer.Healthy())++failures;
-    }
+    };
+    renderer.NewFrame();
+    for(int i=0;i<3;++i)frame();
     if(argc>2 && !renderer.Save(argv[2]))++failures;
     if(st.msgs[0].text!=user.text)++failures;
     if(std::string(g_input)!=u8"این متن هنوز ارسال نشده است؛ فارسی و English 456.\nمی‌توانم فارسی بنویسم و متن اصلی را کپی کنم.")++failures;
     const auto ellipsis=Ellipsize(body,15,u8"این یک عنوان فارسی طولانی است",90);
     for(const char* p=ellipsis.c_str();*p;){unsigned cp;int n=ImTextCharFromUtf8(&cp,p,nullptr);if(cp==0xFFFD||n<=0){++failures;break;}p+=n;}
+    // Exercise the real Composer callbacks, not just an isolated InputText.
+    int composerChecks=0;
+    auto check=[&](bool ok,const char* name){++composerChecks;if(!ok){++failures;fprintf(stderr,"FAIL: %s\n",name);}};
+    static std::string clipboard;
+    ImGui::GetPlatformIO().Platform_GetClipboardTextFn=[](ImGuiContext*){return clipboard.c_str();};
+    ImGui::GetPlatformIO().Platform_SetClipboardTextFn=[](ImGuiContext*,const char* s){clipboard=s;};
+    st.ready=false; // A test must never send to an agent, including on accidental Enter.
+    g_focusInput=true;frame();frame();
+    auto* state=ImGui::GetInputTextState(composerId);
+    check(state && i18n::ActiveInputId()==composerId,"real composer accepts focus");
+    auto key=[&](ImGuiKey k,bool down){ImGui::GetIO().AddKeyEvent(k,down);frame();};
+    key(ImGuiMod_Ctrl,true);key(ImGuiKey_A,true);key(ImGuiKey_A,false);
+    check(state && state->HasSelection(),"real composer Ctrl+A selects");
+    key(ImGuiKey_C,true);key(ImGuiKey_C,false);
+    check(clipboard==g_input,"real composer copies logical Unicode");
+    clipboard=u8"خط اول فارسی\nSecond line 123\nخط سوم";
+    key(ImGuiKey_V,true);
+    check(std::string(g_input)==clipboard,"real composer pastes every line unchanged");
+    check(!g_enterHit,"pasted newlines never act as Send");
+    key(ImGuiKey_V,false);key(ImGuiMod_Ctrl,false);
+    key(ImGuiMod_Ctrl,true);key(ImGuiKey_A,true);key(ImGuiKey_A,false);key(ImGuiMod_Ctrl,false);
+    key(ImGuiMod_Shift,true);key(ImGuiKey_Insert,true);
+    check(std::string(g_input)==clipboard && !g_enterHit,"Shift+Insert preserves multiline clipboard text");
+    key(ImGuiKey_Insert,false);key(ImGuiMod_Shift,false);
+    const std::string pasted=g_input;
+    key(ImGuiKey_Enter,true);
+    check(g_enterHit && std::string(g_input)==pasted,"plain Enter still requests Send without inserting a newline");
+    key(ImGuiKey_Enter,false);
+    key(ImGuiMod_Shift,true);key(ImGuiKey_Enter,true);
+    check(!g_enterHit && std::string(g_input)==pasted+"\n","Shift+Enter inserts one newline without sending");
+    key(ImGuiKey_Enter,false);key(ImGuiMod_Shift,false);
+    auto mouse=[&](float x,float y,int button){
+        ImGui::GetIO().AddMousePosEvent(x,y);frame();
+        ImGui::GetIO().AddMouseButtonEvent(button,true);frame();
+        ImGui::GetIO().AddMouseButtonEvent(button,false);frame();
+    };
+    auto menu=[&](int row){
+        mouse(500,525,1);frame();
+        auto* popup=GImGui->OpenPopupStack.empty()?nullptr:GImGui->OpenPopupStack.back().Window;
+        check(popup!=nullptr,"composer right-click opens editing menu");
+        if(popup) mouse(popup->Pos.x+35,popup->Pos.y+ImGui::GetStyle().WindowPadding.y+
+                        (14.5f+ImGui::GetStyle().ItemSpacing.y)*(row+0.5f),0);
+        frame();frame();
+    };
+    menu(3);
+    state=ImGui::GetInputTextState(composerId);
+    check(state && state->HasSelection() && abs(state->GetSelectionEnd()-state->GetSelectionStart())==int(strlen(g_input)),
+          "context menu Select all selects the full draft");
+    menu(0);
+    check(clipboard==g_input,"context menu Copy preserves the selected draft");
+    menu(1);
+    check(!g_input[0],"context menu Cut removes only selected text");
+    key(ImGuiMod_Ctrl,true);key(ImGuiKey_Z,true);key(ImGuiKey_Z,false);key(ImGuiMod_Ctrl,false);
+    check(std::string(g_input)==pasted+"\n","context menu cut can be undone");
+    menu(3);
+    clipboard=u8"چسباندن از منو\nMenu paste";
+    menu(2);
+    check(std::string(g_input)==clipboard && !g_enterHit,"context menu Paste replaces selection and preserves lines");
+    key(ImGuiMod_Ctrl,true);key(ImGuiKey_Z,true);key(ImGuiKey_Z,false);key(ImGuiMod_Ctrl,false);
+    check(std::string(g_input)==pasted+"\n","context menu paste can be undone");
+    ComposerSet("",false);frame();frame();
+    clipboard=u8"اولین متن\nFirst paste";menu(2);
+    check(std::string(g_input)==clipboard,"context menu pastes Persian into an empty composer");
+    // A real drag through the shaped composer must produce a logical selection.
+    ComposerSet(u8"سلام فارسی",false);frame();frame();
+    auto layout=i18n::LayoutText(g_input,14.5f,870);
+    auto from=i18n::Caret(*layout,0,870),to=i18n::Caret(*layout,8,870);
+    ImGui::GetIO().AddMousePosEvent(65+from.x,503+from.y+7);frame();
+    ImGui::GetIO().AddMouseButtonEvent(0,true);frame();
+    ImGui::GetIO().AddMousePosEvent(65+to.x,503+to.y+7);frame();
+    state=ImGui::GetInputTextState(composerId);
+    check(state && state->HasSelection(),"dragging in the real Persian composer selects text");
+    ImGui::GetIO().AddMouseButtonEvent(0,false);frame();
+    st.running=false;g_focusInput=true;frame();frame();
+    key(ImGuiMod_Ctrl,true);key(ImGuiKey_A,true);key(ImGuiKey_A,false);key(ImGuiKey_C,true);key(ImGuiKey_C,false);key(ImGuiMod_Ctrl,false);
+    check(clipboard==g_input,"ended session still allows draft selection and copying");
+    const std::string ended=g_input;
+    ImGui::GetIO().AddInputCharactersUTF8("blocked");frame();
+    check(std::string(g_input)==ended,"ended session draft stays read-only");
+    mouse(100,110,1);frame();
+    auto* popup=GImGui->OpenPopupStack.empty()?nullptr:GImGui->OpenPopupStack.back().Window;
+    check(popup!=nullptr,"message right-click opens selectable text");
+    if(popup)
+    {
+        mouse(popup->Pos.x+35,popup->Pos.y+ImGui::GetStyle().WindowPadding.y+8,0);
+        check(clipboard==user.text,"message Copy all preserves logical Persian Unicode");
+        mouse(popup->Pos.x+150,popup->Pos.y+65,0);
+        key(ImGuiMod_Ctrl,true);key(ImGuiKey_A,true);key(ImGuiKey_A,false);
+        auto* selected=ImGui::GetInputTextState(i18n::ActiveInputId());
+        check(selected && selected->HasSelection(),"message viewer supports text selection");
+        key(ImGuiKey_C,true);key(ImGuiKey_C,false);key(ImGuiMod_Ctrl,false);
+        check(clipboard==user.text,"message selection copies original text");
+        if(argc>2 && !renderer.Save((std::string(argv[2])+".selection.ppm").c_str()))++failures;
+        ImGui::GetIO().AddInputCharactersUTF8("blocked");frame();
+        check(st.msgs[0].text==user.text,"message selection never edits chat history");
+    }
+    check(MessageCopyText(answer)==block.text,"assistant copy includes text and code without altering Markdown");
+    printf("composer_checks=%d\n",composerChecks);
     st.running=false;
     renderer.ShutdownBackends();ImGui::DestroyContext();i18n::Shutdown();
-    printf("ui_frames=3 failures=%d logical_buffers_preserved=1\n",failures);
+    printf("ui_frames=%d failures=%d logical_buffers_preserved=1\n",frames,failures);
     return failures?1:0;
 }

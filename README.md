@@ -26,6 +26,8 @@ This is a Persian-support derivative of **abliterated.cli**. **The maintainer of
 
 The verified environment is Ubuntu with X11, SDL 2.0.20, and IBus. Tests cover Persian and mixed text, cursor movement, selection, wrapping, and composition cancellation. This does not translate every menu or certify Wayland or every IME. Windows build and verification details are documented separately in [WINDOWS.md](WINDOWS.md). See [implementation and test notes](tests/I18N-NOTES.txt) for scope and test commands.
 
+Chat editing: right-click the composer for Paste, Cut, Copy, and Select all. Multiline paste preserves line breaks; Enter sends and Shift+Enter inserts a newline. Right-click a displayed message to open a selectable text snapshot, or use **Copy all** there. Drafts in ended sessions remain readable and copyable.
+
 ### معرفی فارسی
 
 <div dir="rtl">
@@ -41,6 +43,8 @@ The verified environment is Ubuntu with X11, SDL 2.0.20, and IBus. Tests cover P
 **[دریافت پیش‌انتشار فارسی ویندوز](https://github.com/imthedark-dark/abliterated-cli-persian/releases/tag/windows-v0.1.0-persian)** — پیش از اجرا، تمام فایل فشرده را استخراج کنید.
 
 آزمایش‌ها در اوبونتو با X11، نسخهٔ ۲٫۰٫۲۰ کتابخانهٔ SDL و IBus انجام شده‌اند. این نسخه همهٔ منوهای انگلیسی را ترجمه نمی‌کند و پشتیبانی از Wayland و تمام روش‌های ورود متن تأیید نشده است. جزئیات نسخهٔ ویندوز در [راهنمای ویندوز](WINDOWS.md) آمده است. جزئیات در [یادداشت‌های پیاده‌سازی و آزمون](tests/I18N-NOTES.txt) آمده است.
+
+برای چسباندن، بریدن، کپی یا انتخاب همه، داخل کادر نوشتن راست‌کلیک کنید. متن چندخطی با حفظ خط‌هایش چسبانده می‌شود؛ کلید ورود پیام را می‌فرستد و نگه‌داشتن شیفت همراه آن خط تازه می‌سازد. برای انتخاب متن پیام‌های قبلی، روی پیام راست‌کلیک کنید؛ در کادر بازشده می‌توانید بخشی از متن را انتخاب کنید یا همهٔ آن را کپی کنید. پیش‌نویس جلسهٔ پایان‌یافته نیز قابل خواندن و کپی است.
 
 </div>
 
