@@ -66,5 +66,44 @@ jobs:
           name: windows-test-evidence
           path: |
             build-windows/Testing/Temporary/LastTest.log
-            build-windows/windows-persian.ppm
+            build-windows/*.ppm
             build-windows/آزمایش فارسی/abliterated-cli-persian/packaged-persian.ppm
+
+  sanitizers:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: true
+          install: >-
+            mingw-w64-clang-x86_64-clang
+            mingw-w64-clang-x86_64-compiler-rt
+            mingw-w64-clang-x86_64-cmake
+            mingw-w64-clang-x86_64-ninja
+            mingw-w64-clang-x86_64-pkgconf
+            mingw-w64-clang-x86_64-harfbuzz
+            mingw-w64-clang-x86_64-fribidi
+            mingw-w64-clang-x86_64-freetype
+      - name: Build with address and undefined behavior sanitizers
+        run: |
+          cmake -S . -B build-sanitized -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build build-sanitized --parallel 2 -- -k 0
+      - name: Test instrumented application helpers, UI and native keyboard
+        env:
+          ASAN_OPTIONS: halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: ctest --test-dir build-sanitized --output-on-failure
+      - name: Upload sanitizer evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-sanitizer-evidence
+          path: |
+            build-sanitized/Testing/Temporary/LastTest.log
+            build-sanitized/*.ppm
