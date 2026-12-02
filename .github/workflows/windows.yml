@@ -34,6 +34,16 @@ jobs:
           cmake --build build-windows --parallel 2 -- -k 0
       - name: Test native Win32 input and D3D11 rendering
         run: ctest --test-dir build-windows --output-on-failure
+      - name: Locate MSYS2 for Visual Studio wrapper
+        run: echo "MSYS2_ROOT=$(cygpath -m /)" >> "$GITHUB_ENV"
+      - name: Verify Visual Studio solution build
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $msbuild = & $vswhere -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          if (!$msbuild) { throw 'MSBuild not found' }
+          & $msbuild abliterated.sln /p:Configuration=Release /p:Platform=x64 /m:1 /verbosity:minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Package executable, DLLs, fonts, licenses and original icons
         run: python scripts/package-windows.py build-windows "$(cygpath -m "$MINGW_PREFIX")"
       - name: Verify extracted package under a Persian folder name

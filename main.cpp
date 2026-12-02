@@ -35,6 +35,7 @@
 #include <wchar.h>
 #include <vector>
 #include <string>
+#include <cmath>
 
 #pragma comment(lib, "dwmapi.lib")
 #pragma comment(lib, "ole32.lib")
@@ -471,8 +472,8 @@ static void RenderFrame()
         }
         else
         {
-            int nx = (int)floorf(g_anchorX - nw * 0.5f + 0.5f);
-            int ny = (int)floorf(g_anchorY - nh * 0.5f + 0.5f);
+            int nx = (int)std::floor(g_anchorX - nw * 0.5f + 0.5f);
+            int ny = (int)std::floor(g_anchorY - nh * 0.5f + 0.5f);
             MONITORINFO mi = { sizeof(mi) };
             ::GetMonitorInfoW(::MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST), &mi);
             if (nx + nw > mi.rcWork.right)  nx = mi.rcWork.right - nw;

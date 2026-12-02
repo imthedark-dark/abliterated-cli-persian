@@ -35,8 +35,8 @@ namespace i18n
         if (message == WM_IME_STARTCOMPOSITION ||
             (message == WM_IME_COMPOSITION && (flags & GCS_COMPSTR)))
         {
+            if (!composing || message == WM_IME_STARTCOMPOSITION) owner = ActiveInputId();
             composing = true;
-            owner = ActiveInputId();
         }
         if (message == WM_IME_ENDCOMPOSITION ||
             (message == WM_IME_COMPOSITION && (flags == 0 ||
@@ -50,6 +50,9 @@ namespace i18n
             Cancel(window);
             consumedEnter = false;
         }
+        // Cancel before ImGui processes a pointer-driven caret/focus change;
+        // a delayed native commit must not land in the newly clicked input.
+        if (message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN) Cancel(window);
     }
 
     void Win32Ime::UpdateFocus(HWND window)

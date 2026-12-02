@@ -45,11 +45,6 @@
   </PropertyGroup>
 
 
-
-
-
-
-
   <!-- Build with prebuilt MSYS2 packages through the same CMake path as CI. -->
   <PropertyGroup>
     <NMakeBuildCommandLine>powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(ProjectDir)scripts\build-windows.ps1&quot; -Configuration $(Configuration)</NMakeBuildCommandLine>

@@ -98,6 +98,8 @@ int main(int argc,char** argv)
     g_ime.Process(g_hwnd,WM_IME_STARTCOMPOSITION,0);
     g_ime.Process(g_hwnd,WM_KILLFOCUS,0);Check(!g_ime.Composing(),"focus loss cancels composition");
     g_ime.Process(g_hwnd,WM_IME_STARTCOMPOSITION,0);
+    g_ime.Process(g_hwnd,WM_LBUTTONDOWN,0);Check(!g_ime.Composing(),"pointer change cancels before input dispatch");
+    g_ime.Process(g_hwnd,WM_IME_STARTCOMPOSITION,0);
     g_ime.Process(g_hwnd,WM_IME_COMPOSITION,GCS_RESULTSTR);Check(!g_ime.Composing(),"result ends composition state");
     Check(!g_ime.FilterKey(WM_KEYDOWN,VK_RETURN),"normal Enter reaches editor after composition");
     frame(1);frame();ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter,true);frame();
