@@ -333,50 +333,67 @@ namespace platform
         ::CloseHandle(pi.hThread);
 
         char tmp[4096];
-        DWORD n = 0;
-        while (::ReadFile(rd, tmp, sizeof(tmp), &n, nullptr) && n > 0) out.append(tmp, n);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+        bool timedOut = false;
+        for (;;)
+        {
+            DWORD available = 0, n = 0;
+            if (!::PeekNamedPipe(rd, nullptr, 0, nullptr, &available, nullptr)) break;
+            if (available && ::ReadFile(rd, tmp, (DWORD)std::min<size_t>(sizeof(tmp), available), &n, nullptr) && n)
+                out.append(tmp, n);
+            else if (::WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) break;
+            if (std::chrono::steady_clock::now() >= deadline) { timedOut = true; break; }
+            if (!available) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
         ::CloseHandle(rd);
-
         DWORD code = 1;
-        if (::WaitForSingleObject(pi.hProcess, (DWORD)timeoutMs) == WAIT_OBJECT_0)
+        if (timedOut) { ::TerminateProcess(pi.hProcess, 1); ::WaitForSingleObject(pi.hProcess, 1000); }
+        else if (::WaitForSingleObject(pi.hProcess, (DWORD)std::max<long long>(0,
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count())) == WAIT_OBJECT_0)
             ::GetExitCodeProcess(pi.hProcess, &code);
-        else { ::TerminateProcess(pi.hProcess, 1); code = 1; }
+        else { ::TerminateProcess(pi.hProcess, 1); timedOut = true; }
         ::CloseHandle(pi.hProcess);
+        if (timedOut) return -1;
         return (int)code;
 #else
         int fd[2];
         if (::pipe(fd) != 0) return -1;
+        ::fcntl(fd[0], F_SETFD, FD_CLOEXEC); ::fcntl(fd[1], F_SETFD, FD_CLOEXEC);
         pid_t pid = ::fork();
         if (pid < 0) { ::close(fd[0]); ::close(fd[1]); return -1; }
         if (pid == 0)
         {
-            ::dup2(fd[1], 1);
-            ::dup2(fd[1], 2);
-            ::close(fd[0]);
-            ::close(fd[1]);
+            ::setpgid(0, 0);
+            ::dup2(fd[1], 1); ::dup2(fd[1], 2);
+            ::close(fd[0]); ::close(fd[1]);
             ::execl("/bin/sh", "sh", "-c", cmd.c_str(), (char*)nullptr);
             ::_exit(127);
         }
+        ::setpgid(pid, pid);
         ::close(fd[1]);
-        char tmp[4096];
+        ::fcntl(fd[0], F_SETFL, ::fcntl(fd[0], F_GETFL) | O_NONBLOCK);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+        char tmp[4096]; int status = 0; bool exited = false;
         for (;;)
         {
             ssize_t n = ::read(fd[0], tmp, sizeof(tmp));
-            if (n <= 0) break;
-            out.append(tmp, (size_t)n);
+            if (n > 0) out.append(tmp, (size_t)n);
+            if (!exited)
+            {
+                pid_t result = ::waitpid(pid, &status, WNOHANG);
+                if (result == pid) exited = true;
+                else if (result < 0 && errno != EINTR) { ::close(fd[0]); return -1; }
+            }
+            if (exited && n <= 0) break;
+            if (std::chrono::steady_clock::now() >= deadline)
+            {
+                ::kill(-pid, SIGKILL); ::kill(pid, SIGKILL);
+                if (!exited) while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+                ::close(fd[0]); return -1;
+            }
+            if (n <= 0) std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         ::close(fd[0]);
-        int status = 0;
-        int waited = 0;
-        for (;;)
-        {
-            pid_t r = ::waitpid(pid, &status, WNOHANG);
-            if (r == pid) break;
-            if (r < 0) return -1;
-            if (waited >= timeoutMs) { ::kill(pid, SIGKILL); ::waitpid(pid, &status, 0); return -1; }
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
-            waited += 20;
-        }
         return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
 #endif
     }
@@ -504,8 +521,8 @@ namespace platform
         ::WinHttpCloseHandle(sess);
         return ok;
 #else
-        std::string cmd = "curl -s --max-time 10";
-        if (!proxy.empty()) cmd += " --proxy \"" + proxy + "\"";
+        std::string cmd = "curl --fail --silent --show-error --connect-timeout 5 --max-time 10";
+        if (!proxy.empty()) cmd += " --noproxy \"\" --proxy \"" + proxy + "\"";
         cmd += " \"" + url + "\"";
         std::string out;
         int rc = RunCapture(cmd, out, 12000);

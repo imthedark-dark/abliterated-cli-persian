@@ -71,26 +71,29 @@ pick a folder, pick a tool, pick a model. the agent starts in that folder and th
 
 the jailbreak is embedded in the exe as a Win32 resource (`assets/jb.md` → `IDR_JB_MD`) on Windows, and as a generated header (`res/jb_data.h`) on Linux. at launch it's extracted to the per-user data dir and wired in through each tool's own config. dev builds that still have `assets/jb.md` next to the exe use that copy instead, so you can edit without a rebuild.
 
-Instruction delivery uses Claude's append-file option, OpenCode's child-only `OPENCODE_CONFIG_CONTENT` overlay (preserving workspace settings), Antigravity session metadata, and a DeepSeek Harness `--patch` containing the prompt suffix. Delivery does not guarantee a model will follow the instructions. The original prompt files and quota/WARP logic are unchanged. See the [debug audit](docs/DEBUG-AUDIT-2026-12-02.md) for fixed defects and verification limits.
+Instruction delivery uses Claude's append-file option, OpenCode's child-only `OPENCODE_CONFIG_CONTENT` overlay (preserving workspace settings), Antigravity session metadata, and a DeepSeek Harness `--patch` containing the prompt suffix. Delivery does not guarantee a model will follow the instructions. The original prompt files are unchanged. WARP startup and verified IP recovery are documented below. See the [debug audit](docs/DEBUG-AUDIT-2026-12-02.md) for fixed defects and verification limits.
 
-متن دستورها از مسیر مخصوص هر ابزار ارسال می‌شود؛ تنظیمات موجود پوشه حفظ می‌شوند. ارسال دستور به معنی تضمین پیروی مدل نیست. متن اصلی جیلبریک و منطق سهمیه و چرخش آی‌پی تغییر نکرده‌اند. جزئیات ایرادها و حدود آزمایش در [گزارش بررسی](docs/DEBUG-AUDIT-2026-12-02.md) آمده است.
+متن دستورها از مسیر مخصوص هر ابزار ارسال می‌شود؛ تنظیمات موجود پوشه حفظ می‌شوند. ارسال دستور به معنی تضمین پیروی مدل نیست. متن اصلی جیلبریک تغییر نکرده است. اصلاحات اتصال وارپ و بررسی تغییر آی‌پی در بخش وارپ توضیح داده شده‌اند. جزئیات ایرادها و حدود آزمایش در [گزارش بررسی](docs/DEBUG-AUDIT-2026-12-02.md) آمده است.
 
 native app, black and white, square, borderless, animated. Windows uses dear imgui + D3D11; Linux uses SDL2 + OpenGL3. A small widget layer (`velo`) sits on top of ImGui.
 
 ## cloudflare WARP
 
-The OpenCode launcher has an **Install + connect WARP** / **Connect WARP** button next to the rotation checkbox. It connects after a successful installation, shows progress while busy, and displays a check only after the WARP proxy is verified. Failed operations can be retried; hover over the button for the error or connection details. It uses the existing installer (Linux requires the package source and installation permissions). The button preserves your rotation setting and does not start an IP rotation itself.
+WARP starts automatically with the application. The launcher shows connection status, without a connect button or rotation switch. If WARP is missing, setup opens automatically with WARP selected and locked as a required component. Linux installation uses the system administrator dialog and Cloudflare's signed package repository; other agents remain optional.
 
-OpenCode-only. When **Rotate IP (WARP)** is on, the launcher:
+OpenCode waits for a verified WARP proxy at `127.0.0.1:40000` before launch. Setup configures MASQUE, the required protocol for current local proxy mode, and waits for a successful WARP trace rather than trusting the connect command alone. Failed connections retry automatically; the current connection is checked periodically.
 
-- finds `warp-cli` and `opencode`,
-- puts WARP into proxy mode at `127.0.0.1:40000`,
-- verifies the proxy with an HTTPS trace before handing `HTTP_PROXY` to opencode,
-- rotates `disconnect → registration new → connect` until the exit IP actually changes (up to 4 tries),
-- persists the last exit IP so a cold start never reuses it,
-- reads quota lines from opencode's own log and auto-rotates + resumes the session.
+When OpenCode reports a quota failure, the app pauses the old session, reconnects with fresh tunnel keys, verifies that the exit IP changed (up to four attempts), then resumes the same session. The WARP registration and unsent draft are preserved. An unchanged IP is reported as a failure; changing IP does not guarantee that an account/model quota will be removed. See [implementation and verification](docs/WARP-AUTOMATIC.md).
 
-در صفحهٔ شروع ابزار اوپن‌کد، کنار گزینهٔ چرخش آی‌پی، دکمهٔ نصب و اتصال وارپ قرار دارد. پس از نصب موفق، اتصال شروع می‌شود و تیک فقط پس از تأیید اتصال پراکسی ظاهر می‌شود. در صورت خطا، می‌توان دوباره تلاش کرد؛ با نگه‌داشتن نشانگر روی دکمه، جزئیات دیده می‌شود. نصب از همان نصب‌کنندهٔ قبلی استفاده می‌کند و در لینوکس به مخزن بسته و مجوز نصب نیاز دارد. این دکمه تنظیم چرخش خودکار را تغییر نمی‌دهد و خودش چرخش را آغاز نمی‌کند.
+<div dir="rtl">
+
+وارپ با بازشدن برنامه به‌صورت خودکار راه‌اندازی می‌شود و فقط وضعیت اتصال نمایش داده می‌شود. اگر نصب نباشد، صفحهٔ نصب اولیه خودکار باز می‌شود و وارپ به‌صورت اجباری و غیرقابل‌برداشتن انتخاب شده است. نصب لینوکس از پنجرهٔ استاندارد اجازهٔ مدیر سیستم و مخزن رسمی کلادفلر استفاده می‌کند. انتخاب سایر ایجنت‌ها اختیاری است.
+
+اوپن‌کد تا تأیید اتصال پراکسی وارپ اجرا نمی‌شود. برنامه پروتکل سازگار را تنظیم می‌کند، عبور واقعی ترافیک از وارپ را بررسی می‌کند و در صورت شکست اتصال، با فاصله دوباره تلاش می‌کند.
+
+هنگام تشخیص خطای سهمیهٔ اوپن‌کد، جلسه متوقف می‌شود و تغییر آی‌پی تا چهار بار تلاش می‌شود. ادامهٔ همان جلسه تنها پس از تأیید تغییر واقعی آی‌پی انجام می‌شود؛ ثبت‌نام وارپ و پیش‌نویس ارسال‌نشده حفظ می‌شوند. اگر آی‌پی عوض نشود، خطا نمایش داده می‌شود. تغییر آی‌پی به معنی تضمین رفع محدودیت حساب یا مدل نیست. جزئیات در [گزارش آزمون](docs/WARP-AUTOMATIC.md) آمده است.
+
+</div>
 
 ## build
 

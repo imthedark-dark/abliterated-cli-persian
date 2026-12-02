@@ -16,6 +16,7 @@
 #include <vector>
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 
 namespace warp
 {
@@ -50,6 +51,8 @@ namespace warp
             bool warpOk = false;
             bool ocOk = false;
             bool connected = false;
+            std::string warpExe;
+            std::string ocCmd;
         };
         std::mutex g_m;
         std::deque<Payload> g_q;
@@ -127,27 +130,37 @@ namespace warp
             return out.find("Connected") != std::string::npos;
         }
 
-        // One HTTPS request through the proxy. This is the batch script's
-        // :proxy_ok test, and the gate before opencode gets HTTP_PROXY.
-        bool ProxyOk()
+        // A proxy response alone is insufficient: it must be a WARP trace.
+        std::string TraceIp(const std::string& body)
         {
-            std::string body;
-            if (!platform::HttpGet(kTraceUrl, ProxyUrlString(), body)) return false;
-            return body.find("ip=") != std::string::npos;
+            std::string ip, mode;
+            size_t at = 0;
+            while (at < body.size())
+            {
+                size_t end = body.find('\n', at);
+                std::string line = body.substr(at, end == std::string::npos ? end : end - at);
+                if (!line.empty() && line.back() == '\r') line.pop_back();
+                if (line.compare(0, 3, "ip=") == 0) ip = line.substr(3);
+                if (line.compare(0, 5, "warp=") == 0) mode = line.substr(5);
+                if (end == std::string::npos) break;
+                at = end + 1;
+            }
+            if ((mode != "on" && mode != "plus") || ip.empty() || ip.size() > 64 ||
+                ip.find_first_not_of("0123456789abcdefABCDEF:.") != std::string::npos)
+                return {};
+            return ip;
         }
 
         bool GetExitIp(std::string& ip)
         {
             std::string body;
+            ip.clear();
             if (!platform::HttpGet(kTraceUrl, ProxyUrlString(), body)) return false;
-            size_t pos = body.find("ip=");
-            if (pos == std::string::npos) return false;
-            size_t end = body.find('\n', pos);
-            if (end == std::string::npos) end = body.size();
-            ip.assign(body.begin() + pos + 3, body.begin() + end);
-            while (!ip.empty() && (ip.back() == '\r' || ip.back() == ' ')) ip.pop_back();
+            ip = TraceIp(body);
             return !ip.empty();
         }
+
+        bool ProxyOk() { std::string ip; return GetExitIp(ip); }
 
         void SleepMs(int ms)
         {
@@ -197,11 +210,21 @@ namespace warp
             }
             else
             {
-                // Linux: use the distro package if available. No UAC prompt.
+                // Ask through the desktop's standard administrator dialog.
+                // Never embed a password or rely on passwordless sudo.
                 std::string out;
-                int rc = platform::RunCapture("sudo -n apt-get install -y cloudflare-warp", out, 300000);
-                if (rc != 0) rc = platform::RunCapture("apt-get install -y cloudflare-warp", out, 300000);
-                if (rc != 0) { err = "WARP install failed (install cloudflare-warp with your package manager)"; return false; }
+                std::string script = platform::Join(platform::ExeDir(), "install_warp_linux.sh");
+                std::string pkexec;
+                if (!platform::FileExists(script) || !platform::FindOnPath("pkexec", pkexec))
+                { err = "WARP setup needs the bundled install script and PolicyKit (pkexec)."; return false; }
+                Post({Ev::InstallStage, "installing WARP - approve the system administrator dialog"});
+                int rc = platform::RunCapture(platform::QuoteArg(pkexec) + " /bin/sh " + platform::QuoteArg(script), out, 900000);
+                if (rc != 0)
+                {
+                    err = rc == 126 ? "WARP installation was cancelled in the administrator dialog." :
+                        "WARP package installation failed. Check the package manager and administrator authorization.";
+                    return false;
+                }
             }
             (void)temp;
             return true;
@@ -215,7 +238,7 @@ namespace warp
             if (rc == 0)
             {
                 std::string found;
-                if (FindOpencodeExe(found)) { g_ocCmd = found; return true; }
+                if (FindOpencodeExe(found)) return true;
             }
 
             Post({ Ev::InstallStage, "downloading the standalone opencode build" });
@@ -257,114 +280,128 @@ namespace warp
             if (rc != 0) { err = "opencode extract failed (code " + std::to_string(rc) + ")"; return false; }
 
             std::string found;
-            if (FindOpencodeExe(found)) { g_ocCmd = found; return true; }
+            if (FindOpencodeExe(found)) return true;
             err = "opencode installed but not found on PATH";
             return false;
         }
 
         // =============================================== workers
+        bool Command(const std::string& w, const std::string& args, std::string& err)
+        {
+            std::string out;
+            const int rc = platform::RunCapture(platform::QuoteArg(w) + " --accept-tos " + args, out, 15000);
+            if (rc == 0) return true;
+            while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+            err = "WARP " + args + " failed";
+            if (!out.empty()) err += ": " + out.substr(0, 240);
+            return false;
+        }
+
+        bool ConfigureProxy(const std::string& w, std::string& err)
+        {
+            std::string registration;
+            if (platform::RunCapture(platform::QuoteArg(w) + " --accept-tos registration show", registration, 15000) != 0)
+            {
+                std::string low = registration;
+                for (char& c : low) c = (char)std::tolower((unsigned char)c);
+                if (low.find("registration missing") == std::string::npos &&
+                    low.find("missing registration") == std::string::npos &&
+                    low.find("not registered") == std::string::npos)
+                { err = "WARP registration cannot be read. Check that the WARP service is running."; return false; }
+                if (!Command(w, "registration new", err)) return false;
+            }
+            // Current WARP releases require MASQUE for local proxy mode.
+            return Command(w, "tunnel protocol set MASQUE", err) &&
+                   Command(w, "proxy port 40000", err) && Command(w, "mode proxy", err);
+        }
+
+        bool WaitForProxy(const std::string& w, std::string& ip, std::string& err)
+        {
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(45);
+            do
+            {
+                if (WarpStatusConnected(w) && GetExitIp(ip)) return true;
+                SleepMs(1000);
+            } while (std::chrono::steady_clock::now() < until);
+            err = "WARP proxy is not ready after 45 seconds. Check the WARP service and network; proxy mode requires MASQUE over UDP.";
+            return false;
+        }
+
+        void Connected(Ev ev, const std::string& w, const std::string& ip)
+        {
+            Payload p{ev, ip}; p.warpExe = w; Post(std::move(p));
+        }
 
         void DoProbe()
         {
-            std::string w;
-            bool haveW = FindWarpCli(w);
-            std::string oc;
-            bool haveOc = FindOpencodeExe(oc);
-            LoadLastIp();
-            bool connected = false;
-            if (haveW)
-            {
-                connected = WarpStatusConnected(w);
-                g_proxyOk = connected ? ProxyOk() : false;
-            }
-            Post({ Ev::Probed, "", haveW, haveOc, connected });
-            if (haveW) g_warpExe = w;
-            if (haveOc) g_ocCmd = oc;
+            std::string w, oc, ip;
+            bool haveW = FindWarpCli(w), haveOc = FindOpencodeExe(oc);
+            bool connected = haveW && WarpStatusConnected(w) && GetExitIp(ip);
+            Payload p{Ev::Probed, ip, haveW, haveOc, connected};
+            p.warpExe = w; p.ocCmd = oc; Post(std::move(p));
+            g_busyOp = false;
         }
 
         void DoConnect()
         {
-            std::string w;
-            if (!FindWarpCli(w)) { Post({ Ev::OpFailed, "WARP not installed" }); g_busyOp = false; return; }
-            RunWarp(w, "--accept-tos mode proxy");
-            if (RunWarp(w, "--accept-tos connect") != 0)
-            { Post({ Ev::OpFailed, "WARP connect failed" }); g_busyOp = false; return; }
-            SleepMs(2000);
-            if (!ProxyOk())
-            { g_proxyOk = false; Post({ Ev::OpFailed, "WARP proxy is not answering" }); g_busyOp = false; return; }
-            g_proxyOk = true;
-            std::string ip;
-            if (GetExitIp(ip)) { g_exitIp = ip; SaveLastIp(ip); }
-            Post({ Ev::Connected, ip });
+            std::string w, ip, err;
+            if (!FindWarpCli(w)) err = "WARP not installed";
+            else if (ConfigureProxy(w, err) && Command(w, "connect", err) && WaitForProxy(w, ip, err))
+                Connected(Ev::Connected, w, ip);
+            if (!err.empty()) Post({Ev::OpFailed, err});
             g_busyOp = false;
         }
 
         void DoDisconnect()
         {
-            std::string w;
-            if (FindWarpCli(w)) RunWarp(w, "--accept-tos disconnect");
-            g_proxyOk = false;
-            Post({ Ev::Disconnected, "" });
+            std::string w, err;
+            if (FindWarpCli(w) && !Command(w, "disconnect", err)) Post({Ev::OpFailed, err});
+            else Post({Ev::Disconnected, ""});
             g_busyOp = false;
         }
 
-        void DoRotate()
+        void DoRotate(std::string baseline)
         {
-            std::string w;
-            if (!FindWarpCli(w)) { Post({ Ev::OpFailed, "WARP not installed" }); g_busyOp = false; return; }
-
-            for (int attempt = 1; attempt <= 4; ++attempt)
+            std::string w, err, ip;
+            if (!FindWarpCli(w)) err = "WARP not installed";
+            else if (ConfigureProxy(w, err))
             {
-                char stage[64];
-                snprintf(stage, sizeof(stage), "rotating IP (%d/4)", attempt);
-                Post({ Ev::InstallStage, stage });
-                RunWarp(w, "--accept-tos disconnect");
-                RunWarp(w, "--accept-tos registration new");
-                RunWarp(w, "--accept-tos mode proxy");
-                if (RunWarp(w, "--accept-tos connect") != 0) { SleepMs(2000); continue; }
-                SleepMs(6000);
-
-                if (!ProxyOk()) { g_proxyOk = false; continue; }
-                g_proxyOk = true;
-                std::string ip;
-                if (!GetExitIp(ip)) continue;
-                if (ip != g_lastIp)
+                // Compare against the actual pre-rotation exit, not only a
+                // possibly stale IP left over from an earlier application run.
+                if (GetExitIp(ip)) baseline = ip;
+                if (baseline.empty()) err = "Cannot verify IP rotation without a previous exit IP.";
+                else for (int attempt = 1; attempt <= 4; ++attempt)
                 {
-                    g_exitIp = ip;
-                    SaveLastIp(ip);
-                    Post({ Ev::Rotated, ip });
-                    g_busyOp = false;
-                    return;
+                    Post({Ev::InstallStage, "rotating IP (" + std::to_string(attempt) + "/4)"});
+                    err.clear();
+                    // Preserve the user's registration/account. `registration
+                    // new` fails on a registered client and does not rotate it.
+                    if (!Command(w, "disconnect", err) || !Command(w, "tunnel rotate-keys", err) ||
+                        !Command(w, "connect", err) || !WaitForProxy(w, ip, err)) break;
+                    if (ip != baseline)
+                    {
+                        Connected(Ev::Rotated, w, ip);
+                        g_busyOp = false;
+                        return;
+                    }
                 }
+                if (err.empty()) err = "WARP reconnected, but the exit IP did not change after 4 attempts.";
             }
-            g_proxyOk = false;
-            Post({ Ev::OpFailed, "same exit IP after 4 rotation attempts" });
+            Post({Ev::OpFailed, err});
             g_busyOp = false;
         }
 
-        void DoEnsureNewIp()
+        void DoEnsureNewIp(const std::string& last)
         {
-            std::string w;
-            if (!FindWarpCli(w)) { Post({ Ev::OpFailed, "WARP not installed" }); return; }
-            if (!WarpStatusConnected(w))
+            std::string w, ip, err;
+            if (!FindWarpCli(w)) err = "WARP not installed";
+            else if (ConfigureProxy(w, err) && Command(w, "connect", err) && WaitForProxy(w, ip, err))
             {
-                RunWarp(w, "--accept-tos mode proxy");
-                RunWarp(w, "--accept-tos connect");
-                SleepMs(2000);
+                if (!last.empty() && last == ip) { DoRotate(ip); return; }
+                Connected(Ev::Connected, w, ip);
             }
-            if (!ProxyOk()) { g_proxyOk = false; return; }
-            g_proxyOk = true;
-            std::string ip;
-            if (!GetExitIp(ip)) return;
-            if (ip != g_lastIp) { SaveLastIp(ip); g_exitIp = ip; Post({ Ev::ExitIp, ip }); return; }
-            // Same IP as last run: rotate once (with retries) before launching.
-            DoRotate();
-        }
-
-        void DoExitIp()
-        {
-            std::string ip;
-            if (GetExitIp(ip)) { g_exitIp = ip; Post({ Ev::ExitIp, ip }); }
+            if (!err.empty()) Post({Ev::OpFailed, err});
+            g_busyOp = false;
         }
 
         void DoInstall(bool warpToo, bool ocToo)
@@ -373,22 +410,19 @@ namespace warp
             if (warpToo)
             {
                 Post({ Ev::InstallStage, "starting WARP install" });
-                g_install = Install::Downloading;
                 if (!InstallWarpPackage(err)) { Post({ Ev::InstallFailed, err }); g_busyInst = false; return; }
             }
             if (ocToo)
             {
                 Post({ Ev::InstallStage, "starting opencode install" });
-                g_install = Install::Installing;
                 if (!InstallOpencodePackage(err)) { Post({ Ev::InstallFailed, err }); g_busyInst = false; return; }
             }
             std::string w;
             bool haveW = FindWarpCli(w);
             std::string oc;
             bool haveOc = FindOpencodeExe(oc);
-            if (haveW) g_warpExe = w;
-            if (haveOc) g_ocCmd = oc;
-            Post({ Ev::InstallDone, "", haveW, haveOc });
+            Payload p{Ev::InstallDone, "", haveW, haveOc};
+            p.warpExe = w; p.ocCmd = oc; Post(std::move(p));
             g_busyInst = false;
         }
     }
@@ -404,34 +438,38 @@ namespace warp
             switch (p.ev)
             {
             case Ev::Probed:
-                if (p.warpOk) g_state = p.connected ? State::Connected : State::Disconnected;
-                else g_state = State::NotInstalled;
+                g_warpExe = p.warpExe; g_ocCmd = p.ocCmd;
+                g_state = !p.warpOk ? State::NotInstalled : p.connected ? State::Connected : State::Disconnected;
+                g_proxyOk = p.connected;
+                g_exitIp = p.connected ? p.s : "";
+                g_err.clear();
+                if (p.connected) SaveLastIp(p.s);
                 break;
             case Ev::Connected:
+            case Ev::Rotated:
+            case Ev::ExitIp:
                 g_state = State::Connected;
-                g_err.clear();
-                if (!p.s.empty()) g_exitIp = p.s;
+                g_err.clear(); g_stage.clear();
+                g_exitIp = p.s;
+                if (!p.warpExe.empty()) g_warpExe = p.warpExe;
+                g_proxyOk = !p.s.empty();
+                SaveLastIp(p.s);
                 break;
             case Ev::Disconnected:
                 g_state = State::Disconnected;
-                g_err.clear();
-                break;
-            case Ev::Rotated:
-                g_state = State::Connected;
-                g_err.clear();
-                if (!p.s.empty()) g_exitIp = p.s;
-                break;
-            case Ev::ExitIp:
-                if (!p.s.empty()) g_exitIp = p.s;
+                g_proxyOk = false; g_exitIp.clear(); g_err.clear(); g_stage.clear();
                 break;
             case Ev::OpFailed:
                 g_state = State::Failed;
+                g_proxyOk = false; g_exitIp.clear(); g_stage.clear();
                 g_err = p.s;
                 break;
             case Ev::InstallStage:
                 if (!p.s.empty()) g_stage = p.s;
                 break;
             case Ev::InstallDone:
+                if (!p.warpExe.empty()) g_warpExe = p.warpExe;
+                if (!p.ocCmd.empty()) g_ocCmd = p.ocCmd;
                 g_install = Install::Done;
                 g_stage.clear();
                 g_err.clear();
@@ -446,6 +484,7 @@ namespace warp
     }
 
     State              GetState()         { return g_state; }
+    bool               Busy()             { return g_busyOp || g_busyInst; }
     Install            InstallState()     { return g_install; }
     const std::string& ExitIp()           { return g_exitIp; }
     const std::string& LastIp()           { return g_lastIp; }
@@ -458,6 +497,8 @@ namespace warp
 
     void Probe()
     {
+        if (g_busyInst) return;
+        if (g_busyOp.exchange(true)) return;
         LoadLastIp();
         std::thread(DoProbe).detach();
     }
@@ -466,6 +507,7 @@ namespace warp
     {
         if (g_busyOp.exchange(true)) return;
         g_state = State::Connecting;
+        g_proxyOk = false; g_exitIp.clear(); g_err.clear();
         std::thread(DoConnect).detach();
     }
 
@@ -479,22 +521,34 @@ namespace warp
     {
         if (g_busyOp.exchange(true)) return;
         g_state = State::Connecting;
-        std::thread(DoRotate).detach();
+        g_proxyOk = false; g_exitIp.clear(); g_err.clear();
+        std::thread(DoRotate, g_lastIp).detach();
     }
 
     void EnsureNewIp()
     {
         if (g_busyOp.exchange(true)) return;
         g_state = State::Connecting;
-        std::thread([] {
-            DoEnsureNewIp();
-            g_busyOp = false;
-        }).detach();
+        g_proxyOk = false; g_exitIp.clear(); g_err.clear();
+        std::thread(DoEnsureNewIp, g_lastIp).detach();
     }
 
     void RefreshExitIp()
     {
-        std::thread(DoExitIp).detach();
+        Probe();
+    }
+
+    bool FindInstalled(std::string& exe) { return FindWarpCli(exe); }
+
+    bool InstallRequired(std::string& err)
+    {
+        if (g_busyInst.exchange(true)) { err = "WARP installation is already running"; return false; }
+        if (!InstallWarpPackage(err)) { g_busyInst = false; return false; }
+        std::string w;
+        if (!FindWarpCli(w)) { err = "WARP was not found after installation"; g_busyInst = false; return false; }
+        Payload p{Ev::InstallDone, "", true, false}; p.warpExe = w; Post(std::move(p));
+        g_busyInst = false;
+        return true;
     }
 
     void InstallWarp()
@@ -522,9 +576,7 @@ namespace warp
 
     bool ProxyReachable()
     {
-        std::string body;
-        if (!platform::HttpGet(kTraceUrl, ProxyUrlString(), body)) return false;
-        return body.find("ip=") != std::string::npos;
+        return ProxyOk();
     }
 
     bool ProxyUrl(std::string& out)

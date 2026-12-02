@@ -210,6 +210,7 @@ namespace
     bool        g_quotaHandled = false;
     bool        g_quotaRotating = false;
     std::string g_quotaSession;
+    std::string g_quotaPreviousIp;
     bool g_wasBusy = false;
 
     double g_boot = -1.0;
@@ -369,9 +370,14 @@ namespace
 
     // Starts the chat for the launcher's tool, or restarts the open chat's tool
     // (New chat, or reopening a past session with `resume`).
+    bool WarpReady();
+
     void StartChat(const std::string& resume = std::string())
     {
         int tool = g_chatMode ? g_chatTool : g_set.tool;
+        if (!warp::WarpInstalled()) { OpenIntro(1); SetStatus(true, "WARP installation is required"); return; }
+        if (tool == ui::Tool_OpenCode && !WarpReady())
+        { SetStatus(true, "waiting for a verified WARP connection"); return; }
         chat::Options opt;
         opt.backend = ToolBackend(tool);
         opt.cwd = g_set.folder;
@@ -388,13 +394,10 @@ namespace
             if (g_set.planMode) opt.mode = "plan";
             // WARP rotation is opencode-only. UI owns the policy; chat::Start
             // just reads these Options and injects the env on spawn.
-            if (g_set.ocRotateIp)
-            {
-                opt.ocSpoof = true;
-                opt.ocClientUA = g_set.ocClientUA;
-                std::string proxy;
-                if (warp::ProxyUrl(proxy)) opt.ocProxyUrl = std::move(proxy);
-            }
+            opt.ocSpoof = true;
+            opt.ocClientUA = g_set.ocClientUA;
+            if (!warp::ProxyUrl(opt.ocProxyUrl))
+            { SetStatus(true, "WARP proxy is not ready"); return; }
         }
         std::string err;
         if (!chat::Start(opt, err)) { SetStatus(true, "error: %s", err.c_str()); return; }
@@ -477,16 +480,23 @@ namespace
     void HandleQuotaRotation()
     {
         chat::State& st = chat::Get();
-        if (!g_set.ocRotateIp || st.backend != chat::Backend::OpenCode) return;
+        if (st.backend != chat::Backend::OpenCode) return;
 
         if (g_quotaRotating)
         {
-            if (warp::GetState() == warp::State::Connected && !warp::ExitIp().empty())
+            if (WarpReady())
             {
                 g_quotaRotating = false;
+                if (warp::ExitIp() == g_quotaPreviousIp)
+                { SetStatus(true, "WARP exit IP did not change; session was not resumed"); return; }
                 std::string resume = g_quotaSession;
-                SetStatus(false, "rotated IP - resuming");
+                auto draft = g_input;
+                auto attachments = g_pendingAtts;
+                auto queued = g_queue;
+                const int starts = g_startCount;
                 StartChat(resume);
+                g_input = std::move(draft); g_pendingAtts = std::move(attachments); g_queue = std::move(queued);
+                if (g_startCount != starts) SetStatus(false, "rotated IP - resuming");
             }
             else if (warp::GetState() == warp::State::Failed)
             {
@@ -498,11 +508,15 @@ namespace
 
         if (st.quotaHit && !g_quotaHandled)
         {
+            // A periodic status probe may still own the worker. Leave this
+            // quota pending until Rotate can actually start.
+            if (warp::Busy()) return;
             g_quotaHandled = true;
-            if (st.sessionId.empty()) return;
             g_quotaSession = st.sessionId;
+            g_quotaPreviousIp = warp::ExitIp();
             g_quotaRotating = true;
             SetStatus(false, "quota hit - rotating IP");
+            chat::Stop(true);
             warp::Rotate();
         }
     }
@@ -772,74 +786,69 @@ namespace
     }
 
     // ================================================================ options
-    // Explicit user action only. Keep install -> connect progress outside the
-    // options page so changing tools/views does not interrupt it. Rotation and
-    // its saved checkbox remain owned by the existing rotation controls.
-    bool g_warpConnectAfterInstall = false;
-    std::string g_warpButtonError;
+    double g_nextWarpCheck = 0.0;
+    warp::State g_warpObservedState = warp::State::Unknown;
 
     bool WarpReady()
     {
         std::string proxy;
-        return warp::GetState() == warp::State::Connected && warp::ProxyUrl(proxy);
+        return warp::GetState() == warp::State::Connected && !warp::ExitIp().empty() && warp::ProxyUrl(proxy);
     }
 
-    void PumpWarpButton()
+    void PumpAutomaticWarp()
     {
-        if (!g_warpConnectAfterInstall) return;
-        const auto install = warp::InstallState();
-        if (install == warp::Install::Failed)
-            g_warpConnectAfterInstall = false;
-        else if (install == warp::Install::Done)
+        g_set.ocRotateIp = true;
+        const auto state = warp::GetState();
+        if (state != g_warpObservedState)
         {
-            g_warpConnectAfterInstall = false;
-            if (!warp::WarpInstalled())
-                g_warpButtonError = "WARP was not found after installation. Install cloudflare-warp with your system package manager, then reopen the app.";
-            else if (!WarpReady() && warp::GetState() != warp::State::Connecting)
-                warp::Connect();
+            g_nextWarpCheck = ImGui::GetTime() + (state == warp::State::Failed || state == warp::State::Connected ? 30.0 : 0.0);
+            g_warpObservedState = state;
         }
+        if (WarpReady() && strcmp(g_status, "waiting for a verified WARP connection") == 0)
+            SetStatus(false, "WARP ready");
+        if (state == warp::State::NotInstalled)
+        {
+            if (!g_introOpen) OpenIntro(1);
+            else if (g_introStep == 0) IntroGo(1);
+            if (ImGui::GetTime() >= g_nextWarpCheck && !warp::Busy())
+            { g_nextWarpCheck = ImGui::GetTime() + 30.0; warp::Probe(); }
+            return;
+        }
+        if (state == warp::State::Unknown || state == warp::State::Connecting ||
+            g_quotaRotating || warp::Busy()) return;
+        const double now = ImGui::GetTime();
+        if (now < g_nextWarpCheck) return;
+        g_nextWarpCheck = now + 30.0;
+        if (WarpReady()) warp::Probe();
+        else warp::Connect();
     }
 
-    void WarpActivationButton(float width)
+    void WarpStatus(float width)
     {
         const auto state = warp::GetState();
-        const auto install = warp::InstallState();
-        const bool installing = g_warpConnectAfterInstall ||
-            install == warp::Install::Downloading || install == warp::Install::Installing;
         const bool ready = WarpReady();
-        const bool busy = installing || state == warp::State::Unknown || state == warp::State::Connecting;
-        const bool failed = install == warp::Install::Failed || state == warp::State::Failed || !g_warpButtonError.empty();
-        const char* label = installing ? "Installing WARP..." :
-            state == warp::State::Unknown ? "Checking WARP..." :
-            state == warp::State::Connecting ? "Connecting WARP..." :
-            ready ? "WARP connected" :
-            !warp::WarpInstalled() ? (failed ? "Retry WARP install" : "Install + connect WARP") :
-            failed ? "Retry WARP connection" : "Connect WARP";
+        const bool failed = state == warp::State::Failed;
+        const char* label = state == warp::State::Unknown ? "WARP: checking..." :
+            state == warp::State::NotInstalled ? "WARP: installation required" :
+            state == warp::State::Connecting ? (g_quotaRotating ? "WARP: changing IP..." : "WARP: connecting...") :
+            ready ? "WARP connected" : failed ? "WARP: connection failed" : "WARP: waiting to reconnect";
         ImVec2 p = ImGui::GetCursorScreenPos();
-        if (WipeButton("##warpactivate", p, ImVec2(p.x + width, p.y + 30.0f),
-                       label, PageFade(), false, ready && !busy ? Glyph::Check : Glyph::None,
-                       false, 12.5f, !busy && !ready))
-        {
-            g_warpButtonError.clear();
-            if (!warp::WarpInstalled())
-            {
-                g_warpConnectAfterInstall = true;
-                warp::InstallWarp();
-            }
-            else
-                warp::Connect();
-        }
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const float a = PageFade();
+        ImU32 color = Fade(failed ? theme().Risky : ready ? theme().Text : theme().TextInactive, a);
+        if (ready) DrawGlyph(dl, Glyph::Check, ImVec2(p.x, p.y+8), ImVec2(p.x+14, p.y+22), color);
+        else if (state == warp::State::Connecting || state == warp::State::Unknown)
+            Spinner(dl, ImVec2(p.x+7, p.y+15), 5.5f, color);
+        Text(dl, g_body, 12.5f, ImVec2(p.x+22, p.y+7), color, label);
+        ImGui::Dummy(ImVec2(width, 30));
         if (ImGui::IsItemHovered())
         {
             ImGui::BeginTooltip();
-            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
-            std::string detail = installing ? warp::InstallStage() :
-                ready ? (warp::ExitIp().empty() ? "WARP proxy is ready" : "WARP IP: " + warp::ExitIp()) :
-                !g_warpButtonError.empty() ? g_warpButtonError : warp::Error();
-            if (detail.empty()) detail = "Install or connect WARP.\nAutomatic rotation uses the checkbox beside this button.";
+            ImGui::PushTextWrapPos(ImGui::GetFontSize()*30);
+            const std::string detail = ready ? "WARP IP: " + warp::ExitIp() :
+                failed ? warp::Error() + "\nRetrying automatically." : "WARP connects automatically when the application starts.";
             ImGui::TextUnformatted(FormatRTL(detail).c_str());
-            ImGui::PopTextWrapPos();
-            ImGui::EndTooltip();
+            ImGui::PopTextWrapPos();ImGui::EndTooltip();
         }
     }
 
@@ -916,33 +925,8 @@ namespace
             Checkbox(g_modelsReady ? "Plan mode (read-only)" : "Plan mode (loading models)", &g_set.planMode);
             ImGui::EndChild();
 
-            // WARP rotation keeps its existing behavior; the adjacent action
-            // button is also available when rotation is turned off.
-            ImGui::BeginChild("##ocrot", ImVec2(half, 30.0f), 0, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
-            ImGui::SetCursorPosY(5.0f);
-            bool wasOn = g_set.ocRotateIp;
-            Checkbox("Rotate IP (WARP)", &g_set.ocRotateIp);
-            // First flip to on: kick off an install if either dep is missing.
-            if (!wasOn && g_set.ocRotateIp &&
-                warp::InstallState() != warp::Install::Downloading &&
-                warp::InstallState() != warp::Install::Installing &&
-                (!warp::WarpInstalled() || !warp::OpencodeInstalled()))
-            {
-                warp::InstallAll();
-            }
-            // First time it's on, connect so the exit IP is visible.
-            if (!wasOn && g_set.ocRotateIp && warp::WarpInstalled() &&
-                warp::GetState() == warp::State::Disconnected)
-            {
-                // EnsureNewIp connects and rotates if the persisted last IP is
-                // the one we would otherwise reuse.
-                warp::EnsureNewIp();
-            }
-            ImGui::EndChild();
-            ImGui::SameLine(0.0f, 12.0f);
-            ImGui::BeginChild("##ocrotstatus", ImVec2(half, 30.0f), 0, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
-            WarpActivationButton(half);
-            ImGui::EndChild();
+            // Connection and rotation are automatic; this row is status only.
+            WarpStatus(cw);
 
             EndPage();
         }
@@ -1068,7 +1052,9 @@ namespace
         bmn.y += (1.0f - ba) * 10.0f; bmx.y += (1.0f - ba) * 10.0f;
         char label[64];
         snprintf(label, sizeof(label), "Launch %s", kCards[g_set.tool].name);
-        if (WipeButton("##launch", bmn, bmx, label, ba, false, Glyph::None, true) && !g_chatMode)
+        const bool launchReady = warp::WarpInstalled() && (g_set.tool != ui::Tool_OpenCode || WarpReady());
+        if (!launchReady) snprintf(label, sizeof(label), "Waiting for WARP...");
+        if (WipeButton("##launch", bmn, bmx, label, ba, false, Glyph::None, true, 15.0f, launchReady) && !g_chatMode)
         {
             if (g_set.skipPrompt) DoLaunch();
             else
@@ -1088,6 +1074,7 @@ namespace
 
     void FinishIntro()
     {
+        if (!warp::WarpInstalled()) { IntroGo(1); return; }
         g_introOpen = false;
         g_set.introDone = true;
         // Whatever was just installed is now findable: refresh the tool cards, and
@@ -1197,7 +1184,7 @@ namespace
         {
             // ---------------------------------------------------- the agents
             IntroHeader(dl, ImVec2(o.x + kPad, o.y + kBarH + 16.0f), "STEP 1 OF 2", "Your coding agents",
-                        "Tick anything you want installed. Ones you already have are left alone.", In(0.0f));
+                        "WARP is required. Choose any additional coding agents.", In(0.0f));
 
             bool nodeMissing = !IsHere(it[setup::Node].status);
             bool npmPicked = false;
@@ -1207,20 +1194,26 @@ namespace
 
             const float rh = 42.0f;
             float y0 = o.y + kBarH + 80.0f;
+            ImGui::SetCursorScreenPos(ImVec2(o.x+kPad,y0));
+            ImGui::BeginChild("##agentlist",ImVec2(LW-kPad*2,footY-y0-8),0,ImGuiWindowFlags_NoBackground);
+            dl = ImGui::GetWindowDrawList();
+            y0 = ImGui::GetCursorScreenPos().y;
+            float listW = ImGui::GetContentRegionAvail().x;
             int picks = 0;
-            for (int i = 0; i < setup::Count; i++)
+            for (int row = 0; row < setup::Count; row++)
             {
+                const int i = row == 0 ? setup::Warp : row-1;
                 const setup::Info& info = setup::Describe(i);
                 setup::Status s = it[i].status;
                 bool checking = (s == setup::Status::Checking || s == setup::Status::Unknown);
-                bool missing = (s == setup::Status::Missing);
-                bool forced = (i == setup::Node && nodeForced);
+                bool missing = (s == setup::Status::Missing || s == setup::Status::Failed);
+                bool forced = (i == setup::Warp || (i == setup::Node && nodeForced));
                 if (!missing) g_introPick[i] = false;
                 bool on = forced || g_introPick[i];
                 if (on && missing) picks++;
 
-                float ra = In(90.0f + i * 55.0f);
-                ImVec2 mn(o.x + kPad + (1.0f - ra) * 10.0f, y0 + i * rh), mx(mn.x + LW - kPad * 2.0f, mn.y + rh - 5.0f);
+                float ra = In(90.0f + row * 55.0f);
+                ImVec2 mn(o.x + kPad + (1.0f - ra) * 10.0f, y0 + row * rh), mx(mn.x + listW, mn.y + rh - 5.0f);
                 float cy = (mn.y + mx.y) * 0.5f;
 
                 ImGui::PushID(i);
@@ -1256,6 +1249,9 @@ namespace
                 Text(dl, g_mono, 11.5f, ImVec2(mx.x - 14.0f - rw, cy - 7.0f), Fade(rc, ra), right.c_str());
             }
 
+            ImGui::EndChild();
+            dl = ImGui::GetWindowDrawList();
+
             // Footer: what's about to happen, Skip, and Install / Continue.
             float fa = In(420.0f);
             char note[96];
@@ -1267,7 +1263,7 @@ namespace
 
             ImVec2 g1(o.x + LW - kPad, footY + btnH), g0(g1.x - 132.0f, footY);
             ImVec2 s1(g0.x - 8.0f, g1.y), s0(s1.x - 84.0f, footY);
-            if (WipeButton("##introskip1", s0, s1, "Skip", fa, false, Glyph::None, false, 13.5f, !busy)) FinishIntro();
+            if (WipeButton("##introskip1", s0, s1, "Skip", fa, false, Glyph::None, false, 13.5f, !busy && warp::WarpInstalled())) FinishIntro();
             char label[32];
             if (picks > 0) snprintf(label, sizeof(label), "Install (%d)", picks);
             else snprintf(label, sizeof(label), "Continue");
@@ -1278,6 +1274,7 @@ namespace
                     bool want[setup::Count];
                     for (int i = 0; i < setup::Count; i++) want[i] = g_introPick[i];
                     if (nodeForced) want[setup::Node] = true;
+                    want[setup::Warp] = !warp::WarpInstalled();
                     setup::Install(want);
                     IntroGo(2);
                 }
@@ -1309,6 +1306,11 @@ namespace
 
             const float rh = 40.0f;
             float y = o.y + kBarH + 80.0f;
+            ImGui::SetCursorScreenPos(ImVec2(o.x+kPad,y));
+            ImGui::BeginChild("##installlist",ImVec2(LW-kPad*2,footY-y-8),0,ImGuiWindowFlags_NoBackground);
+            dl = ImGui::GetWindowDrawList();
+            y = ImGui::GetCursorScreenPos().y;
+            float listW = ImGui::GetContentRegionAvail().x;
             int row = 0;
             for (int i = 0; i < setup::Count; i++)
             {
@@ -1317,7 +1319,7 @@ namespace
                       s == setup::Status::Done || s == setup::Status::Failed)) continue;
                 const setup::Info& info = setup::Describe(i);
                 float ra = In(90.0f + row * 55.0f);
-                ImVec2 mn(o.x + kPad + (1.0f - ra) * 10.0f, y + row * rh), mx(mn.x + LW - kPad * 2.0f, mn.y + rh - 5.0f);
+                ImVec2 mn(o.x + kPad + (1.0f - ra) * 10.0f, y + row * rh), mx(mn.x + listW, mn.y + rh - 5.0f);
                 float cy = (mn.y + mx.y) * 0.5f;
                 row++;
 
@@ -1347,12 +1349,16 @@ namespace
                 Text(dl, g_mono, 11.0f, ImVec2(nx, cy + 2.0f), Fade(dc, ra), detail.c_str());
             }
 
+            ImGui::EndChild();
+            dl = ImGui::GetWindowDrawList();
+
             float fa = In(300.0f);
             char prog[48];
             snprintf(prog, sizeof(prog), "%d of %d done", finished, queued);
             Text(dl, g_mono, 11.0f, ImVec2(o.x + kPad, footY + 12.0f), Fade(t.TextInactive, fa), prog);
             ImVec2 g1(o.x + LW - kPad, footY + btnH), g0(g1.x - 132.0f, footY);
-            if (WipeButton("##introfinish", g0, g1, "Finish", fa, true, Glyph::None, true, 13.5f, !busy)) FinishIntro();
+            if (WipeButton("##introfinish", g0, g1, warp::WarpInstalled() ? "Finish" : "Retry setup", fa, true, Glyph::None, true, 13.5f, !busy))
+            { if (warp::WarpInstalled()) FinishIntro(); else OpenIntro(1); }
         }
 
         // Step dots, bottom centre (the welcome has room for them).
@@ -3132,8 +3138,8 @@ void ui::Draw()
 
     chat::Pump();
     warp::Pump();
-    PumpWarpButton();
     HandleQuotaRotation();
+    PumpAutomaticWarp();
     SyncModels();
 
     // Window growth: ~0.55s each way.

@@ -21,7 +21,7 @@
 
 namespace setup
 {
-    enum Id { Node, Claude, OpenCode, Freebuff, Antigravity, DeepSeek, Count };
+    enum Id { Node, Claude, OpenCode, Freebuff, Antigravity, DeepSeek, Warp, Count };
 
     enum class Status
     {

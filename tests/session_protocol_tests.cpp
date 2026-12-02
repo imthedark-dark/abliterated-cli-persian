@@ -21,6 +21,13 @@ static std::string Read(const fs::path& path) {
 }
 static void Emit(const std::string& packet) { std::cout << packet << std::endl; }
 static int Agent(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "--capture-hang") {
+        std::cout << "started" << std::flush;
+        std::this_thread::sleep_for(std::chrono::seconds(5));return 0;
+    }
+    if (argc > 1 && std::string(argv[1]) == "--capture-output") {
+        std::cout << "stdout" << std::flush;std::cerr << "stderr" << std::flush;return 7;
+    }
     std::string name = fs::path(argv[0]).stem().string();
     std::string trace = std::getenv("ABL_TEST_TRACE") ? std::getenv("ABL_TEST_TRACE") : "";
     std::ofstream capture(trace, std::ios::app);
@@ -138,6 +145,14 @@ int main(int argc,char** argv) {
     Env("ABL_TEST_WARP_STATE","Connecting");
     Check(!warp::WarpStatusConnected(warpFixture),"pending WARP connection never confirms success");
     using namespace chat;
+    std::string captured;
+    auto captureStart=NowMs();
+    Check(platform::RunCapture(platform::QuoteArg(platform::ExePath())+" --capture-hang",captured,150)==-1 &&
+          NowMs()-captureStart<1800 && captured.find("started")!=std::string::npos,
+          "command timeout interrupts a blocked output pipe");
+    Check(platform::RunCapture(platform::QuoteArg(platform::ExePath())+" --capture-output",captured,2000)==7 &&
+          captured.find("stdout")!=std::string::npos && captured.find("stderr")!=std::string::npos,
+          "command capture preserves stdout stderr and exit status");
     Check(IsoToUnixSec("2026-12-02T10:07:00.123Z")==1796206020,"UTC history timestamp on Linux and Windows");
     Check(IsoToUnixSec("invalid")==0,"invalid history timestamp is rejected");
     std::string overlay;
@@ -213,6 +228,18 @@ int main(int argc,char** argv) {
             Check(trace.find("ENV ")!=std::string::npos&&trace.find("jb.md")!=std::string::npos,"OpenCode gets instructions even with existing project config");
             Check(trace.find("provider/custom+model@v2")!=std::string::npos,"custom model ids survive startup without silent rewriting");
             Check(Read(root/"workspace"/"opencode.jsonc")==original,"project config is byte-for-byte unchanged");
+            {std::lock_guard<std::mutex> lock(g_p->m);g_p->errTail="AI.Error.QuotaExceeded: Free usage limit reached";}
+            Pump();Check(g_s.quotaHit,"simulated provider quota on stderr triggers the rotation signal");
+            {std::lock_guard<std::mutex> lock(g_p->m);g_p->errTail.clear();}
+            g_s.quotaHit=false;
+            const auto oldLog=g_logPath;const auto oldOffset=g_logOffset;
+            g_logPath=(root/"quota-fixture.log").string();
+            std::ofstream(g_logPath)<<"old Free usage limit reached\n";
+            g_logOffset=(long long)fs::file_size(g_logPath);Pump();
+            Check(!g_s.quotaHit,"quota messages from before launch are ignored");
+            std::ofstream(g_logPath,std::ios::app)<<"AI.Error.QuotaExceeded: Free usage limit reached\n";
+            Pump();Check(g_s.quotaHit,"new provider log quota triggers the same rotation signal");
+            g_logPath=oldLog;g_logOffset=oldOffset;
         }
         if(backend==Backend::Antigravity) Check(trace.find("\\\"append\\\"")==std::string::npos&&trace.find("\"append\":")!=std::string::npos,"Antigravity session gets appended metadata");
         if(backend==Backend::DeepSeek) {
@@ -229,6 +256,12 @@ int main(int argc,char** argv) {
         Shutdown();
         Check(!g_p&&!g_s.running,"shutdown joins readers and releases process");
     }
+    std::ofstream(root/"trace",std::ios::trunc).close();
+    Options recovery;recovery.backend=Backend::OpenCode;recovery.cwd=(root/"workspace").string();
+    Check(Start(recovery,error) && Until([]{return Get().ready;}) && UnusedAcpSession(),"open an unused session for network recovery");
+    Stop(true);Check(Until([]{return !Get().running;}),"network recovery stops the old agent");
+    Check(Read(root/"trace").find("session/delete")==std::string::npos,"network recovery never deletes the session it will resume");
+    Shutdown();
 #ifndef _WIN32
     platform::Process dead;std::string spawnError;
     Check(platform::Spawn("/bin/sh","exit 0",root.string(),dead,spawnError),"spawn closed-input fixture");

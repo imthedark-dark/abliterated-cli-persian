@@ -174,7 +174,7 @@ namespace chat
     // The chat's title: a rename, else the agent's title, else the first thing
     // the user typed. Empty for a chat nobody has written in yet.
     std::string SessionTitle();
-    void Stop();                       // closes stdin; killed if it lingers
+    void Stop(bool preserveSession = false); // closes stdin; preserve for network recovery
     void Shutdown();                   // joins readers and releases the final process
     void Pump();                       // once per frame on the UI thread
 

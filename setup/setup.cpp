@@ -4,6 +4,7 @@
 #include "setup.h"
 #include "../chat/json.h"
 #include "../backend/platform/platform.h"
+#include "../backend/warp/warp.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -37,12 +38,13 @@ namespace setup
             { "Freebuff",         "free, ad-supported coding agent",    "npm  freebuff",                    true  },
             { "Antigravity CLI",  "Google's agent in the terminal",     "winget  Google.AntigravityCLI",    false },
             { "DeepSeek Harness", "DeepSeek's agent harness",           "install the DeepSeek Harness app", false },
+            { "Cloudflare WARP",  "required automatic connection",     "system package - required", false },
         };
 
         // What each one is called on PATH, and its npm package (npm items only).
-        const char* kExe[Count] = { "node", "claude", "opencode", "freebuff", "agy", "dsh" };
-        const char* kPkg[Count] = { nullptr, "@anthropic-ai/claude-code", "@opencode/cli", "freebuff", nullptr, nullptr };
-        const char* kWinget[Count] = { "OpenJS.NodeJS.LTS", nullptr, nullptr, nullptr, "Google.AntigravityCLI", nullptr };
+        const char* kExe[Count] = { "node", "claude", "opencode", "freebuff", "agy", "dsh", "warp-cli" };
+        const char* kPkg[Count] = { nullptr, "@anthropic-ai/claude-code", "@opencode/cli", "freebuff", nullptr, nullptr, nullptr };
+        const char* kWinget[Count] = { "OpenJS.NodeJS.LTS", nullptr, nullptr, nullptr, "Google.AntigravityCLI", nullptr, nullptr };
 
         // Shared with the worker thread; heap-held so a worker still running when
         // the app exits never touches freed memory.
@@ -170,6 +172,7 @@ namespace setup
         {
             std::string exe;
             bool found = OnPath(kExe[id], &exe);
+            if (id == Warp) found = warp::FindInstalled(exe);
             if (!found && id == DeepSeek) found = FindDsh(exe);
             std::string version;
             if (found)
@@ -204,6 +207,15 @@ namespace setup
         void InstallOne(const std::shared_ptr<Shared>& s, int id)
         {
             Set(s, id, [](Item& it) { it.status = Status::Installing; it.line = "starting..."; it.error.clear(); });
+
+            if (id == Warp)
+            {
+                Set(s, id, [](Item& it) { it.line = "approve the system administrator dialog"; });
+                std::string err;
+                bool ok = warp::InstallRequired(err);
+                Set(s, id, [&](Item& it) { it.status = ok ? Status::Done : Status::Failed; it.error = err; it.line.clear(); });
+                return;
+            }
 
             std::string cmd;
             if (kInfo[id].viaNpm)
@@ -330,6 +342,8 @@ namespace setup
             bool npmWanted = false;
             for (int i = 0; i < Count; i++) if (want[i] && kInfo[i].viaNpm) npmWanted = true;
             for (int i = 0; i < Count; i++) pick[i] = want[i];
+            if (s->items[Warp].status != Status::Installed && s->items[Warp].status != Status::Done)
+                pick[Warp] = true;
             if (npmWanted && nodeMissing) pick[Node] = true;
             bool any = false;
             for (int i = 0; i < Count; i++)

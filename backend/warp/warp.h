@@ -5,8 +5,9 @@
 //
 // Modeled on opencode2.txt / opencode3.txt:
 //   - the proxy is only handed to opencode after an HTTPS trace succeeds;
-//   - rotation retries until the exit IP actually changes (max 4);
-//   - the last exit IP is persisted so a cold start never reuses it;
+//   - rotation reconnects with fresh tunnel keys and verifies an exit IP change
+//     (max 4 attempts), while retaining the user's registration;
+//   - the last verified exit IP is persisted as a comparison baseline;
 //   - WARP/opencode downloads bypass the proxy they are installing;
 //   - quota lines are read from opencode's own log, not just stderr.
 //
@@ -38,6 +39,7 @@ namespace warp
     };
 
     void Pump();
+    bool Busy();
 
     State              GetState();
     Install            InstallState();
@@ -53,13 +55,15 @@ namespace warp
     void Probe();
     void Connect();
     void Disconnect();
-    void Rotate();          // disconnect + new registration + connect; retries until IP changes
+    void Rotate();          // disconnect + fresh tunnel keys + connect; verifies IP changed
     void EnsureNewIp();     // rotate only if the current IP equals the persisted last IP
     void RefreshExitIp();
 
     void InstallWarp();
     void InstallOpencode();
     void InstallAll();
+    bool FindInstalled(std::string& exe);
+    bool InstallRequired(std::string& error); // blocking; setup worker only
 
     // True only when warp-cli is connected AND an HTTPS request through the
     // proxy answered. This is the gate before HTTP_PROXY is handed to opencode.

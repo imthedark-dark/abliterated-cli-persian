@@ -2114,7 +2114,7 @@ namespace chat
         g_s.revision++;
     }
 
-    void Stop()
+    void Stop(bool preserveSession)
     {
         if (g_stopping) return;
         if (!g_p)
@@ -2132,7 +2132,7 @@ namespace chat
         // wrote in it, delete it on the way out, so opening the app or pressing
         // New chat doesn't leave an empty "(untitled)" chat behind. stdin closes
         // once the agent answers (Pump), or after 1.5 s.
-        if (UnusedAcpSession() && g_p->p.inW)
+        if (!preserveSession && UnusedAcpSession() && g_p->p.inW)
         {
             g_dropDone = false;
             g_dropId = Rpc("session/delete", "{\"sessionId\":" + json::Quote(g_acpSession) + "}");

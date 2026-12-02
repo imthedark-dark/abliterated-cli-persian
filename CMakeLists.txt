@@ -50,6 +50,7 @@ else()
     add_executable(abliterated ${COMMON_SOURCES} main_linux.cpp src/ime_sdl.cpp src/native_composer.cpp src/window_sdl.cpp
         backend/imgui/imgui_impl_sdl2.cpp backend/imgui/imgui_impl_opengl3.cpp)
     configure_file(scripts/native_editor.py ${CMAKE_CURRENT_BINARY_DIR}/native_editor.py COPYONLY)
+    configure_file(scripts/install_warp_linux.sh ${CMAKE_CURRENT_BINARY_DIR}/install_warp_linux.sh COPYONLY)
 endif()
 
 add_library(persian_dependencies INTERFACE)
@@ -108,10 +109,15 @@ configure_file(assets/fonts/Vazirmatn-Regular.ttf
 
 include(CTest)
 if(BUILD_TESTING)
+    add_executable(warp_flow_tests tests/warp_flow_tests.cpp chat/session.cpp backend/platform/platform.cpp)
+    target_link_libraries(warp_flow_tests PRIVATE persian_dependencies Threads::Threads)
+    add_test(NAME warp_backend COMMAND warp_flow_tests)
+    set_tests_properties(warp_backend PROPERTIES TIMEOUT 60)
     add_executable(session_protocol_tests tests/session_protocol_tests.cpp backend/platform/platform.cpp)
     target_link_libraries(session_protocol_tests PRIVATE persian_dependencies Threads::Threads)
     if(WIN32)
         target_sources(session_protocol_tests PRIVATE res/abliterated.rc)
+        target_sources(warp_flow_tests PRIVATE res/abliterated.rc)
     endif()
     add_test(NAME agent_protocols COMMAND session_protocol_tests)
     set_tests_properties(agent_protocols PROPERTIES TIMEOUT 90)
