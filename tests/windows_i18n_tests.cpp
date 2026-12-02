@@ -56,7 +56,8 @@ int main(int argc,char** argv)
         ImGui::TextUnformatted(FormatRTL(u8"پ چ ژ گ ک ی — می‌روم — سَلَام").c_str());
         if(focus==1)ImGui::SetKeyboardFocusHere();
         id=ImGui::GetID("input");ImGui::SetNextItemWidth(800);
-        inputOrigin=ImGui::GetCursorScreenPos()+ImGui::GetStyle().FramePadding;
+        inputOrigin=ImGui::GetCursorScreenPos();
+        inputOrigin.x+=ImGui::GetStyle().FramePadding.x;inputOrigin.y+=ImGui::GetStyle().FramePadding.y;
         inputWidth=800-ImGui::GetStyle().FramePadding.x*2;
         submitted=multiline ? i18n::InputTextMultiline("input",input,sizeof(input),ImVec2(800,80),0)
                             : i18n::InputText("input",input,sizeof(input),ImGuiInputTextFlags_EnterReturnsTrue);
