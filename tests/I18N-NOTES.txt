@@ -116,7 +116,7 @@ Linux native composer follow-up:
   still enters through SDL_TEXTINPUT. Latin layout mappings remain unchanged.
 
 Native editor integration test, isolated from the user's display/clipboard:
-  sudo apt install xvfb python3-pil gir1.2-atspi-2.0 x11-utils x11-xkb-utils libxtst6 ibus ibus-gtk3 dbus-x11
+  sudo apt install xvfb python3-pil gir1.2-atspi-2.0 at-spi2-core x11-utils x11-xkb-utils libxtst6 ibus ibus-gtk3 dbus-x11
   python3 tests/run_i18n_tests.py build unused native
   /usr/bin/python3 tests/run_native_composer_tests.py /absolute/path/to/output
 Set XVFB=/path/to/Xvfb if using an extracted system package. The runner starts
