@@ -23,7 +23,7 @@ Install [MSYS2](https://www.msys2.org/) on Windows 10/11 x64 and open **UCRT64**
 Update it using its official instructions, then install binary packages:
 
 ```sh
-pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-harfbuzz mingw-w64-ucrt-x86_64-fribidi mingw-w64-ucrt-x86_64-freetype mingw-w64-ucrt-x86_64-python
+pacman -S --needed git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-harfbuzz mingw-w64-ucrt-x86_64-fribidi mingw-w64-ucrt-x86_64-freetype mingw-w64-ucrt-x86_64-python
 cmake -S . -B build-windows -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build-windows --parallel 1
 ctest --test-dir build-windows --output-on-failure

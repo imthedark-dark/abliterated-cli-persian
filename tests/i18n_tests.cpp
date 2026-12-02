@@ -1,9 +1,6 @@
 #include "src/i18n_helper.h"
 #include "imgui_internal.h"
-#include "imgui_impl_sdl2.h"
-#include "imgui_impl_opengl3.h"
-#include <SDL.h>
-#include <SDL_opengl.h>
+#include "test_renderer.h"
 #include <hb.h>
 #include <hb-ot.h>
 #include <cstdio>
@@ -84,19 +81,15 @@ int main(int argc, char** argv)
     Check(std::abs(salam->width-expected)<0.01f,"width agrees with HarfBuzz");
     hb_buffer_destroy(buffer);hb_font_destroy(hbfont);hb_face_destroy(face);hb_blob_destroy(blob);
 
-    if(SDL_Init(SDL_INIT_VIDEO)!=0) { std::fprintf(stderr,"SDL: %s\n",SDL_GetError()); return 2; }
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,3);SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION,3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,SDL_GL_CONTEXT_PROFILE_CORE);
-    auto* window=SDL_CreateWindow("Persian rendering verification",0,0,960,720,SDL_WINDOW_OPENGL|SDL_WINDOW_HIDDEN);
-    auto gl=window?SDL_GL_CreateContext(window):nullptr;
-    if(!gl) { std::fprintf(stderr,"OpenGL: %s\n",SDL_GetError()); return 2; }
+    TestRenderer renderer;
+    if(!renderer.Create(960,720)) return 2;
     ImGui::CreateContext(); ImGui::GetIO().IniFilename=nullptr;
     auto* f=ImGui::GetIO().Fonts->AddFontFromFileTTF(argv[1],24);
     Check(i18n::AttachFont(f,argv[1],24),"native glyph loader attachment");
-    ImGui_ImplSDL2_InitForOpenGL(window,gl);ImGui_ImplOpenGL3_Init("#version 330 core");
+    renderer.Init();
     ImGui::GetPlatformIO().Platform_GetClipboardTextFn=[](ImGuiContext*) { return clipboard.c_str(); };
     ImGui::GetPlatformIO().Platform_SetClipboardTextFn=[](ImGuiContext*,const char* value) { clipboard=value; };
-    ImGui_ImplOpenGL3_NewFrame();ImGui_ImplSDL2_NewFrame();ImGui::NewFrame();
+    renderer.NewFrame();ImGui::NewFrame();
     auto savedIme = GImGui->PlatformImeData;
     GImGui->PlatformImeData.WantVisible = true;
     GImGui->PlatformImeData.InputPos = ImVec2(700,640);
@@ -137,22 +130,16 @@ int main(int argc, char** argv)
     char preview[512]=u8"این متن در کادر نوشتن است.\nفارسی و English 123 با نیم‌فاصله";
     i18n::InputTextMultiline("preview",preview,sizeof(preview),ImVec2(900,180),0);
     ImGui::End();ImGui::Render();
-    glViewport(0,0,960,720);glClearColor(.08f,.09f,.12f,1);glClear(GL_COLOR_BUFFER_BIT);
-    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());glFinish();
-    Check(glGetError()==GL_NO_ERROR,"OpenGL rendering");
-    if(argc>2)
-    {
-        std::vector<unsigned char> pixels(960*720*3);glReadPixels(0,0,960,720,GL_RGB,GL_UNSIGNED_BYTE,pixels.data());
-        FILE* out=std::fopen(argv[2],"wb");
-        if(out) { std::fprintf(out,"P6\n960 720\n255\n"); for(int y=719;y>=0;--y)std::fwrite(pixels.data()+y*960*3,1,960*3,out);std::fclose(out); }
-    }
+    renderer.Render();
+    Check(renderer.Healthy(),"native backend rendering");
+    if(argc>2) Check(renderer.Save(argv[2]),"rendered frame saved");
     char input[1024]=u8"سلام";
     ImGuiID inputId=0;
     bool isActive=false;
     ImVec2 inputOrigin;
     float inputWidth=0;
     auto frame=[&](bool focus=false,bool single=false,bool autoSelect=false) {
-        ImGui_ImplOpenGL3_NewFrame();
+        renderer.NewFrame(false);
         ImGui::GetIO().DeltaTime=1.0f/60;
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(0,0));ImGui::SetNextWindowSize(ImVec2(960,720));
@@ -169,7 +156,7 @@ int main(int argc, char** argv)
                               : i18n::InputTextMultiline(label,input,sizeof(input),ImVec2(600,160),0);
         isActive=ImGui::IsItemActive();
         ImGui::End();ImGui::Render();
-        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        renderer.Render();
         return committed;
     };
     frame(true);frame();
@@ -244,9 +231,8 @@ int main(int argc, char** argv)
     Check(state && state->HasSelection() && std::abs(state->GetSelectionEnd()-state->GetSelectionStart())==(int)std::strlen(input),
           "clicking rename preserves AutoSelectAll for Persian");
     ImGui::GetIO().AddMouseButtonEvent(0,false);frame(false,true,true);
-    Check(glGetError()==GL_NO_ERROR,"composer OpenGL rendering");
-    ImGui_ImplOpenGL3_Shutdown();ImGui_ImplSDL2_Shutdown();ImGui::DestroyContext();
-    SDL_GL_DeleteContext(gl);SDL_DestroyWindow(window);SDL_Quit();i18n::Shutdown();
+    Check(renderer.Healthy(),"composer native rendering");
+    renderer.ShutdownBackends();ImGui::DestroyContext();i18n::Shutdown();
     std::printf("checks=%d failures=%d\n",checks,failures);
     return failures?1:0;
 }

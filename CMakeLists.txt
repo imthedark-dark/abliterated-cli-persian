@@ -39,10 +39,13 @@ set(COMMON_SOURCES
 
 if(WIN32)
     enable_language(RC)
-    add_library(windows_common OBJECT ${COMMON_SOURCES}
+    set(WINDOWS_SHARED_SOURCES ${COMMON_SOURCES})
+    list(REMOVE_ITEM WINDOWS_SHARED_SOURCES ui/ui.cpp)
+    add_library(windows_ui OBJECT ui/ui.cpp)
+    add_library(windows_common OBJECT ${WINDOWS_SHARED_SOURCES}
         src/ime_win32.cpp backend/imgui/imgui_impl_win32.cpp backend/imgui/imgui_impl_dx11.cpp)
     add_executable(abliterated WIN32 main.cpp res/abliterated.rc)
-    target_link_libraries(abliterated PRIVATE windows_common)
+    target_link_libraries(abliterated PRIVATE windows_common windows_ui)
 else()
     add_executable(abliterated ${COMMON_SOURCES} main_linux.cpp src/ime_sdl.cpp
         backend/imgui/imgui_impl_sdl2.cpp backend/imgui/imgui_impl_opengl3.cpp)
@@ -75,6 +78,7 @@ if(WIN32)
         d3d11 dxgi d3dcompiler user32 gdi32 shell32 dwmapi ole32 uuid
         windowscodecs winhttp imm32 Threads::Threads)
     target_link_libraries(windows_common PUBLIC persian_dependencies)
+    target_link_libraries(windows_ui PUBLIC persian_dependencies)
     if(MINGW)
         target_link_options(abliterated PRIVATE -municode)
     endif()
@@ -104,10 +108,19 @@ configure_file(assets/fonts/Vazirmatn-Regular.ttf
 include(CTest)
 if(BUILD_TESTING AND WIN32)
     add_executable(windows_i18n_tests tests/windows_i18n_tests.cpp res/abliterated.rc)
-    target_link_libraries(windows_i18n_tests PRIVATE windows_common)
+    target_link_libraries(windows_i18n_tests PRIVATE windows_common windows_ui)
     add_test(NAME windows_persian_input COMMAND windows_i18n_tests
         "${CMAKE_CURRENT_BINARY_DIR}/windows-persian.ppm")
     set_tests_properties(windows_persian_input PROPERTIES TIMEOUT 90)
+    add_executable(shared_i18n_tests tests/i18n_tests.cpp)
+    target_link_libraries(shared_i18n_tests PRIVATE windows_common)
+    add_executable(shared_ui_tests tests/ui_i18n_tests.cpp res/abliterated.rc)
+    target_link_libraries(shared_ui_tests PRIVATE windows_common)
+    add_test(NAME persian_text_and_input COMMAND shared_i18n_tests
+        "${CMAKE_CURRENT_BINARY_DIR}/Vazirmatn-Regular.ttf" "${CMAKE_CURRENT_BINARY_DIR}/shared-persian.ppm")
+    add_test(NAME persian_real_ui COMMAND shared_ui_tests
+        "${CMAKE_CURRENT_BINARY_DIR}/Vazirmatn-Regular.ttf" "${CMAKE_CURRENT_BINARY_DIR}/shared-ui.ppm")
+    set_tests_properties(persian_text_and_input persian_real_ui PROPERTIES TIMEOUT 90)
 elseif(BUILD_TESTING)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
