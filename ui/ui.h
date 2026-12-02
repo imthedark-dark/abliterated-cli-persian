@@ -26,7 +26,7 @@ namespace ui
         void (*Minimize)() = nullptr;
         void (*ToggleMaximize)() = nullptr;
         void (*ToggleFullscreen)() = nullptr;
-        bool (*IsMaximized)() = nullptr;
+        bool (*WindowMaximized)() = nullptr;
         bool (*IsFullscreen)() = nullptr;
         void (*Close)() = nullptr;
         void (*OpenUrl)(const char* url) = nullptr;

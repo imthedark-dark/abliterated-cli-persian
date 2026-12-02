@@ -368,7 +368,7 @@ static int Run(int argc, char** argv)
     host.Close = HostClose;
     host.ToggleMaximize = window_sdl::ToggleMaximize;
     host.ToggleFullscreen = window_sdl::ToggleFullscreen;
-    host.IsMaximized = window_sdl::IsMaximized;
+    host.WindowMaximized = window_sdl::IsMaximized;
     host.IsFullscreen = window_sdl::IsFullscreen;
     host.OpenUrl = HostOpenUrl;
     host.PickFolder = HostPickFolder;

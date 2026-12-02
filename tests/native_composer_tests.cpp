@@ -42,7 +42,7 @@ int main(int argc,char** argv)
     ui::Host host;host.Compose=ProbeCompose;
     if (windowTest) {
         host.ToggleMaximize=[](){++maxCalls;window_sdl::ToggleMaximize();};host.ToggleFullscreen=[](){++fullCalls;window_sdl::ToggleFullscreen();};
-        host.IsMaximized=window_sdl::IsMaximized;host.IsFullscreen=window_sdl::IsFullscreen;
+        host.WindowMaximized=window_sdl::IsMaximized;host.IsFullscreen=window_sdl::IsFullscreen;
         host.Minimize=[](){SDL_MinimizeWindow(g_window);};
         g_chatMode=true;g_expand=1;g_boot=0;window_sdl::Init(g_window);
     }

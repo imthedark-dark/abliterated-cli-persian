@@ -587,7 +587,7 @@ namespace
             }
             else if (kind == 3)
             {
-                bool restore = (g_host.IsMaximized && g_host.IsMaximized()) ||
+                bool restore = (g_host.WindowMaximized && g_host.WindowMaximized()) ||
                                (g_host.IsFullscreen && g_host.IsFullscreen());
                 if (restore) {
                     dl->AddRect(ImVec2(c.x-2,c.y-5), ImVec2(c.x+5,c.y+2), Fade(ic,a));
