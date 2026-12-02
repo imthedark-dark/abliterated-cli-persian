@@ -122,7 +122,7 @@ namespace warp
         bool WarpStatusConnected(const std::string& exe)
         {
             std::string out;
-            int rc = RunWarp(exe, "--accept-tos status", 10000);
+            int rc = platform::RunCapture("\"" + exe + "\" --accept-tos status", out, 10000);
             if (rc != 0) return false;
             return out.find("Connected") != std::string::npos;
         }

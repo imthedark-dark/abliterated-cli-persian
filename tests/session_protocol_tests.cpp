@@ -1,5 +1,6 @@
 // Real child-process fixtures, with no model, account, network or paid calls.
 #include "../chat/session.cpp"
+#include "../backend/warp/warp.cpp"
 #include <iostream>
 #include <sstream>
 #ifndef _WIN32
@@ -28,6 +29,12 @@ static int Agent(int argc, char** argv) {
     capture << '\n';
     if (const char* overlay = std::getenv("OPENCODE_CONFIG_CONTENT")) capture << "ENV " << overlay << '\n';
     capture.flush();
+    if (name == "warp-cli") {
+        if (argc != 3 || std::string(argv[1]) != "--accept-tos" || std::string(argv[2]) != "status") return 10;
+        const std::string state = std::getenv("ABL_TEST_WARP_STATE") ? std::getenv("ABL_TEST_WARP_STATE") : "Disconnected";
+        std::cout << "Status update: " << (state == "error" ? "Connected" : state) << std::endl;
+        return state == "error" ? 5 : 0;
+    }
     if (argc>1 && std::string(argv[1])=="models") {
         if (std::getenv("ABL_TEST_MODELS_HANG") && std::string(std::getenv("ABL_TEST_MODELS_HANG"))=="1")
             std::this_thread::sleep_for(std::chrono::seconds(10));
@@ -100,7 +107,7 @@ int main(int argc,char** argv) {
     Env("CLAUDE_CONFIG_DIR",(root/"claude").string());Env("DEEPSEEK_API_KEY","");
     Env("OPENCODE_CONFIG_CONTENT", "{\"instructions\":[\"keep.md\"],\"model\":\"user/model\"}");
     Env("ABL_TEST_TRACE",(root/"trace").string());
-    for(const char* name:{"opencode","claude","agy","dsh"}) {
+    for(const char* name:{"opencode","claude","agy","dsh","warp-cli"}) {
         fs::path bin=root/"bin"/name;
 #ifdef _WIN32
         bin += ".exe";
@@ -118,6 +125,18 @@ int main(int argc,char** argv) {
         ":"
 #endif
         +(oldPath?oldPath:""));
+    std::string warpFixture=(root/"bin"/"warp-cli").string();
+#ifdef _WIN32
+    warpFixture += ".exe";
+#endif
+    Env("ABL_TEST_WARP_STATE","Connected");
+    Check(warp::WarpStatusConnected(warpFixture),"WARP detection reads connected status from the CLI output");
+    Env("ABL_TEST_WARP_STATE","Disconnected");
+    Check(!warp::WarpStatusConnected(warpFixture),"WARP detection rejects disconnected status");
+    Env("ABL_TEST_WARP_STATE","error");
+    Check(!warp::WarpStatusConnected(warpFixture),"failed WARP status command never confirms a connection");
+    Env("ABL_TEST_WARP_STATE","Connecting");
+    Check(!warp::WarpStatusConnected(warpFixture),"pending WARP connection never confirms success");
     using namespace chat;
     Check(IsoToUnixSec("2026-12-02T10:07:00.123Z")==1796206020,"UTC history timestamp on Linux and Windows");
     Check(IsoToUnixSec("invalid")==0,"invalid history timestamp is rejected");

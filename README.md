@@ -79,6 +79,8 @@ native app, black and white, square, borderless, animated. Windows uses dear img
 
 ## cloudflare WARP
 
+The OpenCode launcher has an **Install + connect WARP** / **Connect WARP** button next to the rotation checkbox. It connects after a successful installation, shows progress while busy, and displays a check only after the WARP proxy is verified. Failed operations can be retried; hover over the button for the error or connection details. It uses the existing installer (Linux requires the package source and installation permissions). The button preserves your rotation setting and does not start an IP rotation itself.
+
 OpenCode-only. When **Rotate IP (WARP)** is on, the launcher:
 
 - finds `warp-cli` and `opencode`,
@@ -87,6 +89,8 @@ OpenCode-only. When **Rotate IP (WARP)** is on, the launcher:
 - rotates `disconnect → registration new → connect` until the exit IP actually changes (up to 4 tries),
 - persists the last exit IP so a cold start never reuses it,
 - reads quota lines from opencode's own log and auto-rotates + resumes the session.
+
+در صفحهٔ شروع ابزار اوپن‌کد، کنار گزینهٔ چرخش آی‌پی، دکمهٔ نصب و اتصال وارپ قرار دارد. پس از نصب موفق، اتصال شروع می‌شود و تیک فقط پس از تأیید اتصال پراکسی ظاهر می‌شود. در صورت خطا، می‌توان دوباره تلاش کرد؛ با نگه‌داشتن نشانگر روی دکمه، جزئیات دیده می‌شود. نصب از همان نصب‌کنندهٔ قبلی استفاده می‌کند و در لینوکس به مخزن بسته و مجوز نصب نیاز دارد. این دکمه تنظیم چرخش خودکار را تغییر نمی‌دهد و خودش چرخش را آغاز نمی‌کند.
 
 ## build
 

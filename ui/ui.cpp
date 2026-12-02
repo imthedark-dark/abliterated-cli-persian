@@ -772,6 +772,77 @@ namespace
     }
 
     // ================================================================ options
+    // Explicit user action only. Keep install -> connect progress outside the
+    // options page so changing tools/views does not interrupt it. Rotation and
+    // its saved checkbox remain owned by the existing rotation controls.
+    bool g_warpConnectAfterInstall = false;
+    std::string g_warpButtonError;
+
+    bool WarpReady()
+    {
+        std::string proxy;
+        return warp::GetState() == warp::State::Connected && warp::ProxyUrl(proxy);
+    }
+
+    void PumpWarpButton()
+    {
+        if (!g_warpConnectAfterInstall) return;
+        const auto install = warp::InstallState();
+        if (install == warp::Install::Failed)
+            g_warpConnectAfterInstall = false;
+        else if (install == warp::Install::Done)
+        {
+            g_warpConnectAfterInstall = false;
+            if (!warp::WarpInstalled())
+                g_warpButtonError = "WARP was not found after installation. Install cloudflare-warp with your system package manager, then reopen the app.";
+            else if (!WarpReady() && warp::GetState() != warp::State::Connecting)
+                warp::Connect();
+        }
+    }
+
+    void WarpActivationButton(float width)
+    {
+        const auto state = warp::GetState();
+        const auto install = warp::InstallState();
+        const bool installing = g_warpConnectAfterInstall ||
+            install == warp::Install::Downloading || install == warp::Install::Installing;
+        const bool ready = WarpReady();
+        const bool busy = installing || state == warp::State::Unknown || state == warp::State::Connecting;
+        const bool failed = install == warp::Install::Failed || state == warp::State::Failed || !g_warpButtonError.empty();
+        const char* label = installing ? "Installing WARP..." :
+            state == warp::State::Unknown ? "Checking WARP..." :
+            state == warp::State::Connecting ? "Connecting WARP..." :
+            ready ? "WARP connected" :
+            !warp::WarpInstalled() ? (failed ? "Retry WARP install" : "Install + connect WARP") :
+            failed ? "Retry WARP connection" : "Connect WARP";
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        if (WipeButton("##warpactivate", p, ImVec2(p.x + width, p.y + 30.0f),
+                       label, PageFade(), false, ready && !busy ? Glyph::Check : Glyph::None,
+                       false, 12.5f, !busy && !ready))
+        {
+            g_warpButtonError.clear();
+            if (!warp::WarpInstalled())
+            {
+                g_warpConnectAfterInstall = true;
+                warp::InstallWarp();
+            }
+            else
+                warp::Connect();
+        }
+        if (ImGui::IsItemHovered())
+        {
+            ImGui::BeginTooltip();
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
+            std::string detail = installing ? warp::InstallStage() :
+                ready ? (warp::ExitIp().empty() ? "WARP proxy is ready" : "WARP IP: " + warp::ExitIp()) :
+                !g_warpButtonError.empty() ? g_warpButtonError : warp::Error();
+            if (detail.empty()) detail = "Install or connect WARP.\nAutomatic rotation uses the checkbox beside this button.";
+            ImGui::TextUnformatted(FormatRTL(detail).c_str());
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
+    }
+
     PageOpts OptionsPage()
     {
         PageOpts o;
@@ -821,9 +892,10 @@ namespace
         const Theme& t = theme();
         float a = Enter(320.0f) * g_viewAlpha;
         float cw = W - kPad * 2.0f;
-        const float h = 100.0f;    // each page: 16 + 30 + 4 + 30, plus 3 x 6px item spacing
+        const float h = 120.0f;    // includes the WARP row without clipping or overlapping Launch
         ImGui::SetCursorScreenPos(ImVec2(o.x + kPad, y + (1.0f - a) * 10.0f));
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * a);
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 4.0f));
         ImGui::BeginChild("##options", ImVec2(cw, h), 0,
                           ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         float half = (cw - 12.0f) * 0.5f;
@@ -831,7 +903,6 @@ namespace
         {
             PageCaps("WORKING FOLDER");
             FolderRow(cw);
-            ImGui::Dummy(ImVec2(1.0f, 4.0f));
             ImGui::BeginChild("##om", ImVec2(half, 30.0f), 0, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
             int idx = 0;
             for (int i = 1; i < (int)g_models.size(); i++)
@@ -845,9 +916,8 @@ namespace
             Checkbox(g_modelsReady ? "Plan mode (read-only)" : "Plan mode (loading models)", &g_set.planMode);
             ImGui::EndChild();
 
-            // Row 2: WARP IP rotation (opencode-only). The toggle flips, then
-            // the right slot shows status / install state / stage.
-            ImGui::Dummy(ImVec2(1.0f, 4.0f));
+            // WARP rotation keeps its existing behavior; the adjacent action
+            // button is also available when rotation is turned off.
             ImGui::BeginChild("##ocrot", ImVec2(half, 30.0f), 0, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
             ImGui::SetCursorPosY(5.0f);
             bool wasOn = g_set.ocRotateIp;
@@ -871,34 +941,7 @@ namespace
             ImGui::EndChild();
             ImGui::SameLine(0.0f, 12.0f);
             ImGui::BeginChild("##ocrotstatus", ImVec2(half, 30.0f), 0, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
-            if (g_set.ocRotateIp)
-            {
-                ImGui::SetCursorPosY(8.0f);
-                warp::Install inst = warp::InstallState();
-                if (inst == warp::Install::Downloading || inst == warp::Install::Installing)
-                    ImGui::TextDisabled("%s", FormatRTL(warp::InstallStage()).c_str());
-                else if (inst == warp::Install::Failed)
-                    ImGui::TextDisabled("%s", FormatRTL("install failed: " + warp::Error()).c_str());
-                else if (!warp::WarpInstalled() || !warp::OpencodeInstalled())
-                {
-                    if (ImGui::SmallButton("install deps"))
-                        warp::InstallAll();
-                }
-                else
-                {
-                    warp::State ws = warp::GetState();
-                    if (ws == warp::State::Connected && !warp::ExitIp().empty())
-                        ImGui::TextDisabled("%s", FormatRTL("WARP . IP " + warp::ExitIp()).c_str());
-                    else if (ws == warp::State::Connected)
-                        ImGui::TextDisabled("%s", FormatRTL("WARP connected").c_str());
-                    else if (ws == warp::State::Connecting)
-                        ImGui::TextDisabled("%s", FormatRTL("WARP connecting...").c_str());
-                    else if (ws == warp::State::Failed)
-                        ImGui::TextDisabled("%s", FormatRTL("WARP error: " + warp::Error()).c_str());
-                    else
-                        ImGui::TextDisabled("%s", FormatRTL("WARP ready").c_str());
-                }
-            }
+            WarpActivationButton(half);
             ImGui::EndChild();
 
             EndPage();
@@ -967,7 +1010,7 @@ namespace
             EndPage();
         }
         ImGui::EndChild();
-        ImGui::PopStyleVar();
+        ImGui::PopStyleVar(2);
         (void)t;
         return y + h;
     }
@@ -3089,6 +3132,7 @@ void ui::Draw()
 
     chat::Pump();
     warp::Pump();
+    PumpWarpButton();
     HandleQuotaRotation();
     SyncModels();
 

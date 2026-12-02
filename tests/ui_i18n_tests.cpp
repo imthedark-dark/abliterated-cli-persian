@@ -6,7 +6,10 @@
 #include "../main_linux.cpp"
 #undef main
 #endif
+#include "warp_button_fixture.h"
+#define warp test_warp
 #include "../ui/ui.cpp"
+#undef warp
 #include "imgui_internal.h"
 #include "test_renderer.h"
 #ifndef _WIN32
@@ -187,6 +190,91 @@ int main(int argc, char** argv)
     check(g_input==u8"تصویر من" && g_pendingAtts.size()==1 && st.msgs.back().error,
           "unsupported DeepSeek attachment preserves draft and image with a visible error");
     printf("composer_checks=%d\n",composerChecks);
+    // Exercise the real launcher at its minimum size. All WARP actions above
+    // are replaced with counted asynchronous states, never host commands.
+    int warpChecks=0;
+    auto warpCheck=[&](bool ok,const char* name){++warpChecks;if(!ok){++failures;fprintf(stderr,"FAIL: %s\n",name);}};
+    ImRect warpRect, warpClip;
+    g_set.tool=ui::Tool_OpenCode;g_set.ocRotateIp=false;g_promptOpen=false;
+    g_models={"Default"};g_modelPtrs={g_models[0].c_str()};g_modelsReady=true;
+    auto launcherFrame=[&]()
+    {
+        ++frames;PumpWarpButton();
+        renderer.NewFrame(false);ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(10,10));ImGui::SetNextWindowSize(kLauncherSize);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(0,0));
+        ImGui::Begin("warp launcher fixture",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoSavedSettings);
+        LauncherView(ImGui::GetWindowDrawList(),ImGui::GetWindowPos(),kLauncherSize.x,kLauncherSize.y);
+        ImGui::End();ImGui::PopStyleVar();
+        for(auto* window:GImGui->Windows)
+            if(window->Active && strstr(window->Name,"##ocrotstatus"))
+            {
+                warpRect=ImRect(window->DC.CursorStartPos,ImVec2(window->DC.CursorStartPos.x+254,window->DC.CursorStartPos.y+30));
+                warpClip=window->ClipRect;
+            }
+        ImGui::Render();renderer.Render();
+        if(!renderer.Healthy())++failures;
+    };
+    auto clickWarp=[&]()
+    {
+        const auto centre=warpRect.GetCenter();
+        ImGui::GetIO().AddMousePosEvent(centre.x,centre.y);launcherFrame();
+        ImGui::GetIO().AddMouseButtonEvent(0,true);launcherFrame();
+        ImGui::GetIO().AddMouseButtonEvent(0,false);launcherFrame();
+    };
+    // Close the selection popup left by the composer fixture.
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape,true);frame();
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Escape,false);frame();
+    launcherFrame();launcherFrame();
+    warpCheck(warpClip.Contains(warpRect),"WARP button is fully visible at 560x404");
+    warpCheck(warpRect.Max.y<10+kLauncherSize.y-30-16-kBtnH,"WARP row does not overlap Launch");
+    clickWarp();
+    warpCheck(test_warp::connects==0 && test_warp::installs==0,"checking state rejects clicks");
+    test_warp::installed=true;test_warp::state=warp::State::Disconnected;launcherFrame();
+    ImGui::GetIO().AddMousePosEvent(580,20);launcherFrame();
+    if(argc>2 && !renderer.Save((std::string(argv[2])+".warp-disconnected.ppm").c_str()))++failures;
+    clickWarp();
+    warpCheck(test_warp::connects==1 && !WarpReady(),"disconnected button starts connection without a premature tick");
+    clickWarp();
+    warpCheck(test_warp::connects==1,"connecting rejects duplicate clicks");
+    test_warp::state=warp::State::Failed;test_warp::error="Simulated connection failure";
+    launcherFrame();clickWarp();
+    warpCheck(test_warp::connects==2,"failed connection can be retried");
+    test_warp::state=warp::State::Connected;test_warp::proxyReady=false;launcherFrame();
+    warpCheck(!WarpReady(),"unverified proxy cannot show a connected tick");
+    clickWarp();warpCheck(test_warp::connects==3,"connected daemon with unready proxy can be retried");
+    test_warp::state=warp::State::Connected;test_warp::proxyReady=true;test_warp::error.clear();test_warp::ip="192.0.2.1";
+    ImGui::GetIO().AddMousePosEvent(580,20);
+    launcherFrame();
+    warpCheck(WarpReady(),"confirmed proxy connection shows the ready state");
+    if(argc>2 && !renderer.Save((std::string(argv[2])+".warp-connected.ppm").c_str()))++failures;
+    clickWarp();warpCheck(test_warp::connects==3,"connected button never disconnects or reconnects");
+    test_warp::state=warp::State::Disconnected;
+    warpCheck(!WarpReady(),"disconnected state clears tick even with cached proxy success");
+    test_warp::installed=false;test_warp::state=warp::State::NotInstalled;test_warp::proxyReady=false;
+    launcherFrame();clickWarp();
+    warpCheck(test_warp::installs==1 && g_warpConnectAfterInstall && test_warp::connects==3,"missing WARP starts installation before connection");
+    clickWarp();warpCheck(test_warp::installs==1,"downloading rejects duplicate installs");
+    test_warp::install=warp::Install::Installing;test_warp::installed=true;launcherFrame();
+    warpCheck(test_warp::connects==3,"binary appearing before installer completion does not connect early");
+    g_set.tool=ui::Tool_Claude;test_warp::install=warp::Install::Done;launcherFrame();launcherFrame();
+    warpCheck(test_warp::connects==4 && !g_warpConnectAfterInstall,"finished install connects exactly once even after changing tools");
+    g_set.tool=ui::Tool_OpenCode;test_warp::state=warp::State::NotInstalled;test_warp::installed=false;
+    launcherFrame();clickWarp();
+    test_warp::install=warp::Install::Failed;test_warp::error="Simulated permission denial";launcherFrame();
+    warpCheck(!g_warpConnectAfterInstall && test_warp::connects==4 && !WarpReady(),"install failure clears pending action without connection or tick");
+    clickWarp();warpCheck(test_warp::installs==3,"failed installer can be retried");
+    test_warp::install=warp::Install::Done;launcherFrame();
+    warpCheck(!g_warpButtonError.empty() && test_warp::connects==4,"missing binary after install reports failure instead of connecting");
+    clickWarp();warpCheck(test_warp::installs==4 && g_warpButtonError.empty(),"retry clears stale install error");
+    test_warp::install=warp::Install::Failed;launcherFrame();
+    test_warp::installed=true;test_warp::state=warp::State::Disconnected;test_warp::install=warp::Install::Idle;
+    g_set.ocRotateIp=true;launcherFrame();clickWarp();
+    warpCheck(test_warp::connects==5 && g_set.ocRotateIp,"connect button preserves enabled rotation setting");
+    warpCheck(test_warp::rotations==0 && test_warp::ensures==0 && test_warp::installAll==0,"new button never invokes rotation or installs another agent");
+    g_set.ocRotateIp=false;test_warp::state=warp::State::Disconnected;launcherFrame();clickWarp();
+    warpCheck(test_warp::connects==6 && !g_set.ocRotateIp,"connect button also preserves disabled rotation setting");
+    printf("warp_button_checks=%d\n",warpChecks);
     st.running=false;
     renderer.ShutdownBackends();ImGui::DestroyContext();i18n::Shutdown();
     printf("ui_frames=%d failures=%d logical_buffers_preserved=1\n",frames,failures);
