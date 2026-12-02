@@ -26,7 +26,7 @@ This is a Persian-support derivative of **abliterated.cli**. **The maintainer of
 
 The verified environment is Ubuntu with X11, SDL 2.0.20, and IBus. Tests cover Persian and mixed text, cursor movement, selection, wrapping, and composition cancellation. This does not translate every menu or certify Wayland or every IME. Windows build and verification details are documented separately in [WINDOWS.md](WINDOWS.md). See [implementation and test notes](tests/I18N-NOTES.txt) for scope and test commands.
 
-Chat editing: right-click the composer for Paste, Cut, Copy, and Select all. Multiline paste preserves line breaks; Enter sends and Shift+Enter inserts a newline. Right-click a displayed message to open a selectable text snapshot, or use **Copy all** there. Drafts in ended sessions remain readable and copyable.
+On Linux/X11, the composer embeds a standard GTK/GtkSourceView editor **inside the chat window**. It uses the system clipboard, native editing menu, IBus input, primary-selection/middle-click paste, and AT-SPI accessibility. Ctrl+A/C/V/X/Z work with the Persian layout too. Drafts grow dynamically instead of stopping at 8 KiB. Enter sends; Shift+Enter inserts a newline. Windows and Linux environments without the native runtime retain the resizable ImGui editor. Right-click a displayed message to open a selectable text snapshot, or use **Copy all** there. Drafts in ended sessions remain readable and copyable.
 
 ### معرفی فارسی
 
@@ -44,7 +44,7 @@ Chat editing: right-click the composer for Paste, Cut, Copy, and Select all. Mul
 
 آزمایش‌ها در اوبونتو با X11، نسخهٔ ۲٫۰٫۲۰ کتابخانهٔ SDL و IBus انجام شده‌اند. این نسخه همهٔ منوهای انگلیسی را ترجمه نمی‌کند و پشتیبانی از Wayland و تمام روش‌های ورود متن تأیید نشده است. جزئیات نسخهٔ ویندوز در [راهنمای ویندوز](WINDOWS.md) آمده است. جزئیات در [یادداشت‌های پیاده‌سازی و آزمون](tests/I18N-NOTES.txt) آمده است.
 
-برای چسباندن، بریدن، کپی یا انتخاب همه، داخل کادر نوشتن راست‌کلیک کنید. متن چندخطی با حفظ خط‌هایش چسبانده می‌شود؛ کلید ورود پیام را می‌فرستد و نگه‌داشتن شیفت همراه آن خط تازه می‌سازد. برای انتخاب متن پیام‌های قبلی، روی پیام راست‌کلیک کنید؛ در کادر بازشده می‌توانید بخشی از متن را انتخاب کنید یا همهٔ آن را کپی کنید. پیش‌نویس جلسهٔ پایان‌یافته نیز قابل خواندن و کپی است.
+در لینوکس با محیط نمایش X11، کادر استاندارد ویرایش متن **داخل همان صفحهٔ چت** قرار دارد؛ کلیپ‌بورد، منوی راست‌کلیک، روش ورود متن، چسباندن با دکمهٔ وسط ماوس و دسترس‌پذیری از امکانات استاندارد لینوکس استفاده می‌کنند. میان‌برهای ویرایش با صفحه‌کلید فارسی نیز کار می‌کنند و محدودیت قبلیِ حدود ۸ کیلوبایت برداشته شده است. کلید ورود پیام را می‌فرستد و نگه‌داشتن شیفت همراه آن خط تازه می‌سازد. برای انتخاب متن پیام‌های قبلی، روی پیام راست‌کلیک کنید. پیش‌نویس جلسهٔ پایان‌یافته نیز قابل خواندن و کپی است. در ویندوز یا نبودن پیش‌نیازهای کادر استاندارد، ویرایشگر داخلی با ظرفیت متغیر استفاده می‌شود.
 
 </div>
 
@@ -91,11 +91,17 @@ from prebuilt MSYS2 UCRT64 packages. The original icon and logo are included.
 ### Linux
 
 ```sh
-sudo apt install build-essential cmake pkg-config libsdl2-dev libgl1-mesa-dev libharfbuzz-dev libfribidi-dev libfreetype-dev libx11-dev
+sudo apt install build-essential cmake pkg-config libsdl2-dev libgl1-mesa-dev libharfbuzz-dev libfribidi-dev libfreetype-dev libx11-dev python3-gi gir1.2-gtk-3.0 gir1.2-gtksource-4
 cmake -S . -B build
 cmake --build build --parallel 1
 ./build/abliterated
 ```
+
+Keep `native_editor.py` beside the Linux executable (CMake copies it there).
+The native composer uses the installed GTK 3/GtkSourceView 4 packages; no GTK
+library is compiled from source. Its helper exchanges drafts over a private
+in-memory socket. Native embedding currently requires X11; Wayland uses the
+internal editor and has not been certified for native embedding.
 
 No vcpkg, no vendored third-party libraries beyond the bundled Dear ImGui and its SDL2/OpenGL3 backends.
 

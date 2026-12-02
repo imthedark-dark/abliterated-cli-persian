@@ -154,7 +154,7 @@ namespace
     // ---- chat
     int     g_chatTool = 0;             // the tool the open chat runs
     int     g_startCount = 0;           // bumps per Start(), to key per-session work
-    char    g_input[8192] = "";
+    std::string g_input;
     bool    g_focusInput = false;
     bool    g_forceScroll = false;
     int     g_lastRev = -1;
@@ -401,7 +401,7 @@ namespace
         g_chatMode = true;
         g_chatTool = tool;
         g_startCount++;
-        g_input[0] = 0;
+        g_input.clear();
         g_focusInput = true;
         g_lastRev = -1;
         g_forceScroll = true;
@@ -1765,7 +1765,7 @@ namespace
     void ComposerSet(const std::string& text, bool append)
     {
         std::string next = append ? std::string(g_input) + text : text;
-        snprintf(g_input, sizeof(g_input), "%s", next.c_str());
+        g_input = next;
         g_pending = next;
         g_pendingSet = true;
         g_focusInput = true;
@@ -1778,6 +1778,12 @@ namespace
 
     int ComposeCallback(ImGuiInputTextCallbackData* d)
     {
+        if (d->EventFlag == ImGuiInputTextFlags_CallbackResize)
+        {
+            g_input.resize(d->BufTextLen);
+            d->Buf = g_input.data();
+            return 0;
+        }
         if (d->EventFlag == ImGuiInputTextFlags_CallbackCharFilter)
         {
             // Clipboard newlines also pass through this filter. Only an actual
@@ -1805,9 +1811,7 @@ namespace
             d->DeleteChars(start, end - start);
             if (g_composerEdit == ComposerEdit::Paste)
             {
-                size_t count = std::min(g_compPaste.size(), size_t(d->BufSize - d->BufTextLen - 1));
-                // Truncate at a UTF-8 boundary, just like native clipboard paste.
-                while (count < g_compPaste.size() && count > 0 && (static_cast<unsigned char>(g_compPaste[count]) & 0xC0) == 0x80) --count;
+                size_t count = g_compPaste.size();
                 d->InsertChars(start, g_compPaste.data(), g_compPaste.data() + count);
             }
         }
@@ -1823,13 +1827,13 @@ namespace
     {
         if (!ImGui::BeginPopupContextItem("##composemenu")) return;
         int start = VMax(0, VMin(g_compSelectionStart, g_compSelectionEnd));
-        int end = VMin(int(strlen(g_input)), VMax(g_compSelectionStart, g_compSelectionEnd));
+        int end = VMin(int(g_input.size()), VMax(g_compSelectionStart, g_compSelectionEnd));
         bool selected = end > start;
         if (ImGui::MenuItem("Copy", "Ctrl+C", false, selected))
-            ImGui::SetClipboardText(std::string(g_input + start, end - start).c_str());
+            ImGui::SetClipboardText(std::string(g_input.c_str() + start, end - start).c_str());
         if (ImGui::MenuItem("Cut", "Ctrl+X", false, canType && selected))
         {
-            ImGui::SetClipboardText(std::string(g_input + start, end - start).c_str());
+            ImGui::SetClipboardText(std::string(g_input.c_str() + start, end - start).c_str());
             g_composerEdit = ComposerEdit::Cut; g_focusInput = true;
         }
         if (ImGui::MenuItem("Paste", "Ctrl+V", false, canType))
@@ -2090,14 +2094,28 @@ namespace
             }
         }
 
+        ImVec2 inMn(bmn.x + 13.0f, bmn.y + 11.0f + chipRowH);
+        ImVec2 inputSize(bmx.x - inMn.x - 13.0f, VMax(20.0f, bmx.y - footH - 4.0f - inMn.y));
+        ui::ComposerEvents nativeEvents;
+        bool wasNative = ImGui::GetStateStorage()->GetBool(ImGui::GetID("##nativecompose"));
+        bool native = g_host.Compose &&
+            !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) &&
+            g_host.Compose(inMn, inputSize, g_input, canType, g_focusInput || (!wasNative && wasActive), nativeEvents);
+        ImGui::GetStateStorage()->SetBool(ImGui::GetID("##nativecompose"), native);
+        if (native)
+        {
+            g_focusInput = false; g_pendingSet = false;
+            wasActive = nativeEvents.active;
+        }
+
         // Ctrl+V: if the clipboard holds an image, queue it as an attachment.
         // The InputText still runs its own text-paste in the same frame — if
         // the clipboard has both bytes and text (common for web copies), both
         // land, which is what we want.
-        if (canType && wasActive && ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false))
+        if (canType && (nativeEvents.pasteImage || (!native && wasActive && ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false))))
             PasteClipboardImage();
 
-        if (!g_input[0])
+        if (!native && !g_input[0])
         {
             char hint[128];
             snprintf(hint, sizeof(hint), "Ask %s anything.   @ a file from the sidebar, / for commands", AgentName());
@@ -2109,56 +2127,60 @@ namespace
         if (g_input[0] != '/') g_slashDismissed = false;
         std::vector<int> matches;
         bool slash = false;
-        if (canType && wasActive && !g_slashDismissed && g_input[0] == '/' && !strpbrk(g_input, " \t\r\n"))
+        if (canType && wasActive && !g_slashDismissed && g_input[0] == '/' && !strpbrk(g_input.c_str(), " \t\r\n"))
         {
-            matches = SlashMatches(st, g_input + 1);
+            matches = SlashMatches(st, g_input.c_str() + 1);
             slash = !matches.empty();
         }
         if (slash)
         {
-            if (ImGui::IsKeyPressed(ImGuiKey_UpArrow))   g_slashSel--;
-            if (ImGui::IsKeyPressed(ImGuiKey_DownArrow)) g_slashSel++;
-            if (ImGui::IsKeyPressed(ImGuiKey_Escape))    g_slashDismissed = true;
+            if (nativeEvents.up || ImGui::IsKeyPressed(ImGuiKey_UpArrow))   g_slashSel--;
+            if (nativeEvents.down || ImGui::IsKeyPressed(ImGuiKey_DownArrow)) g_slashSel++;
+            if (nativeEvents.escape || ImGui::IsKeyPressed(ImGuiKey_Escape))    g_slashDismissed = true;
             g_slashSel = VMax(0, VMin((int)matches.size() - 1, g_slashSel));
         }
         else
             g_slashSel = g_slashTop = 0;
 
-        ImVec2 inMn(bmn.x + 13.0f, bmn.y + 11.0f + chipRowH);
-        ImGui::SetCursorScreenPos(inMn);
-        ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(0, 0, 0, 0));
-        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(Fade(t.Text, a)));
-        ImGui::PushStyleColor(ImGuiCol_ScrollbarBg, IM_COL32(0, 0, 0, 0));
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2.0f, 2.0f));
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
-        ImGui::PushFont(g_body, 14.5f);
-        if (g_focusInput) { ImGui::SetKeyboardFocusHere(); g_focusInput = false; }
-        // Keys: plain Enter is caught by the char filter (ComposeCallback) and
-        // sends; Shift+Enter gets through as a new line; Ctrl+Enter validates
-        // the input (the return value) and queues.
-        g_enterHit = false;
+        bool ctrlEnter = nativeEvents.queue, enter = nativeEvents.send;
+        if (!native)
+        {
+            ImGui::SetCursorScreenPos(inMn);
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, IM_COL32(0, 0, 0, 0));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(Fade(t.Text, a)));
+            ImGui::PushStyleColor(ImGuiCol_ScrollbarBg, IM_COL32(0, 0, 0, 0));
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(2.0f, 2.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
+            ImGui::PushFont(g_body, 14.5f);
+            if (g_focusInput) { ImGui::SetKeyboardFocusHere(); g_focusInput = false; }
+            // Keys: plain Enter is caught by the char filter (ComposeCallback) and
+            // sends; Shift+Enter gets through as a new line; Ctrl+Enter validates
+            // the input (the return value) and queues.
+            g_enterHit = false;
 #ifdef ABLITERATED_I18N
-        bool ctrlEnter = i18n::InputTextMultiline("##compose", g_input, sizeof(g_input),
+            ctrlEnter = i18n::InputTextMultiline("##compose", g_input,
 #else
-        bool ctrlEnter = ImGui::InputTextMultiline("##compose", g_input, sizeof(g_input),
+            ctrlEnter = ImGui::InputTextMultiline("##compose", g_input.data(), g_input.capacity() + 1,
 #endif
-                                                   ImVec2(bmx.x - inMn.x - 13.0f, VMax(20.0f, bmx.y - footH - 4.0f - inMn.y)),
-                                                   ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackAlways |
-                                                   ImGuiInputTextFlags_CallbackCharFilter |
-                                                   (canType ? 0 : ImGuiInputTextFlags_ReadOnly), ComposeCallback);
-        bool enter = g_enterHit;
-        ImGui::GetStateStorage()->SetBool(ImGui::GetID("##composeactive"), ImGui::IsItemActive());
-        ComposerContextMenu(canType);
-        ImGui::PopFont();
-        ImGui::PopStyleVar(2);
-        ImGui::PopStyleColor(3);
+                                                       ImVec2(bmx.x - inMn.x - 13.0f, VMax(20.0f, bmx.y - footH - 4.0f - inMn.y)),
+                                                       ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackAlways |
+                                                       ImGuiInputTextFlags_CallbackCharFilter | ImGuiInputTextFlags_CallbackResize |
+                                                       (canType ? 0 : ImGuiInputTextFlags_ReadOnly), ComposeCallback);
+            enter = g_enterHit;
+            ImGui::GetStateStorage()->SetBool(ImGui::GetID("##composeactive"), ImGui::IsItemActive());
+            ComposerContextMenu(canType);
+            ImGui::PopFont();
+            ImGui::PopStyleVar(2);
+            ImGui::PopStyleColor(3);
+        }
+        else ImGui::GetStateStorage()->SetBool(ImGui::GetID("##composeactive"), nativeEvents.active);
 
         if (slash)
         {
             int picked = SlashPopup(st, matches, bmn, VMin(620.0f, bmx.x - bmn.x), a);
             if (picked >= 0) ComposerSet("/" + st.commands[picked].name + " ", false);
             // Enter on a partly typed command completes it; on a complete one it sends.
-            if (enter && std::string(g_input + 1) != st.commands[matches[g_slashSel]].name)
+            if (enter && std::string(g_input.c_str() + 1) != st.commands[matches[g_slashSel]].name)
             {
                 ComposerSet("/" + st.commands[matches[g_slashSel]].name + " ", false);
                 enter = false;
@@ -2177,7 +2199,7 @@ namespace
 
         bool busy = st.busy;
         bool hasText = false;
-        for (const char* c = g_input; *c; c++) if (*c != ' ' && *c != '\n' && *c != '\r' && *c != '\t') { hasText = true; break; }
+        for (const char* c = g_input.c_str(); *c; c++) if (*c != ' ' && *c != '\n' && *c != '\r' && *c != '\t') { hasText = true; break; }
         bool hasContent = hasText || !g_pendingAtts.empty();
         bool canSend = canType && st.ready && !busy && hasContent;
         const float sb = 30.0f;
@@ -2351,7 +2373,7 @@ namespace
                     std::string rel = k.path.size() > root.size() ? k.path.substr(root.size()) : k.path;
                     while (!rel.empty() && (rel[0] == '\\' || rel[0] == '/')) rel.erase(0, 1);
                     for (auto& ch : rel) if (ch == '\\') ch = '/';
-                    size_t len = strlen(g_input);
+                    size_t len = g_input.size();
                     bool gap = len == 0 || g_input[len - 1] == ' ' || g_input[len - 1] == '\n';
                     ComposerSet(std::string(gap ? "" : " ") + "@" + rel + " ", true);
                 }

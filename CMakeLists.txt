@@ -47,8 +47,9 @@ if(WIN32)
     add_executable(abliterated WIN32 main.cpp res/abliterated.rc)
     target_link_libraries(abliterated PRIVATE windows_common windows_ui)
 else()
-    add_executable(abliterated ${COMMON_SOURCES} main_linux.cpp src/ime_sdl.cpp
+    add_executable(abliterated ${COMMON_SOURCES} main_linux.cpp src/ime_sdl.cpp src/native_composer.cpp
         backend/imgui/imgui_impl_sdl2.cpp backend/imgui/imgui_impl_opengl3.cpp)
+    configure_file(scripts/native_editor.py ${CMAKE_CURRENT_BINARY_DIR}/native_editor.py COPYONLY)
 endif()
 
 add_library(persian_dependencies INTERFACE)

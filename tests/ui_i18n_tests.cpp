@@ -9,6 +9,9 @@
 #include "../ui/ui.cpp"
 #include "imgui_internal.h"
 #include "test_renderer.h"
+#ifndef _WIN32
+extern ImGuiKey ImGui_ImplSDL2_KeyEventToImGuiKey(SDL_Keycode, SDL_Scancode);
+#endif
 
 int main(int argc, char** argv)
 {
@@ -37,7 +40,7 @@ int main(int argc, char** argv)
     chat::Block block;block.kind=chat::Block::Text;
     block.text=u8"## پاسخ فارسی\nحروف فارسی باید متصل باشند. می‌روم و میروم دو شکل متفاوت دارند.\nمتن ترکیبی با OpenGL 123 و سَلَام نیز نمایش داده می‌شود.\n```cpp\n// توضیح فارسی\nint count = 123;\n```";
     answer.blocks.push_back(block);st.msgs.push_back(answer);
-    snprintf(g_input,sizeof(g_input),"%s",u8"این متن هنوز ارسال نشده است؛ فارسی و English 456.\nمی‌توانم فارسی بنویسم و متن اصلی را کپی کنم.");
+    g_input=u8"این متن هنوز ارسال نشده است؛ فارسی و English 456.\nمی‌توانم فارسی بنویسم و متن اصلی را کپی کنم.";
     int failures=0, frames=0;
     ImGuiID composerId=0;
     auto frame=[&]()
@@ -64,6 +67,13 @@ int main(int argc, char** argv)
     // Exercise the real Composer callbacks, not just an isolated InputText.
     int composerChecks=0;
     auto check=[&](bool ok,const char* name){++composerChecks;if(!ok){++failures;fprintf(stderr,"FAIL: %s\n",name);}};
+#ifndef _WIN32
+    for(auto scan:{SDL_SCANCODE_A,SDL_SCANCODE_C,SDL_SCANCODE_V,SDL_SCANCODE_X,SDL_SCANCODE_Z,SDL_SCANCODE_Y})
+        check(ImGui_ImplSDL2_KeyEventToImGuiKey(0x0634,scan)==ImGuiKey_A+scan-SDL_SCANCODE_A,
+              "SDL non-Latin shortcut retains its physical letter key");
+    check(ImGui_ImplSDL2_KeyEventToImGuiKey(SDLK_q,SDL_SCANCODE_A)==ImGuiKey_Q,
+          "SDL Latin layouts retain their normal translated shortcuts");
+#endif
     static std::string clipboard;
     ImGui::GetPlatformIO().Platform_GetClipboardTextFn=[](ImGuiContext*){return clipboard.c_str();};
     ImGui::GetPlatformIO().Platform_SetClipboardTextFn=[](ImGuiContext*,const char* s){clipboard=s;};
@@ -107,7 +117,7 @@ int main(int argc, char** argv)
     };
     menu(3);
     state=ImGui::GetInputTextState(composerId);
-    check(state && state->HasSelection() && abs(state->GetSelectionEnd()-state->GetSelectionStart())==int(strlen(g_input)),
+    check(state && state->HasSelection() && abs(state->GetSelectionEnd()-state->GetSelectionStart())==int(g_input.size()),
           "context menu Select all selects the full draft");
     menu(0);
     check(clipboard==g_input,"context menu Copy preserves the selected draft");
@@ -124,6 +134,15 @@ int main(int argc, char** argv)
     ComposerSet("",false);frame();frame();
     clipboard=u8"اولین متن\nFirst paste";menu(2);
     check(std::string(g_input)==clipboard,"context menu pastes Persian into an empty composer");
+    std::string longText;
+    for(int i=0;i<1200;++i)longText+=u8"متن بلند فارسی با نیم‌فاصله و English 123\n";
+    ComposerSet("",false);frame();frame();clipboard=longText;
+    key(ImGuiMod_Ctrl,true);key(ImGuiKey_V,true);key(ImGuiKey_V,false);key(ImGuiMod_Ctrl,false);
+    check(g_input==longText,"keyboard paste preserves a complete Persian draft larger than 64 KiB");
+    key(ImGuiMod_Ctrl,true);key(ImGuiKey_A,true);key(ImGuiKey_A,false);key(ImGuiKey_C,true);key(ImGuiKey_C,false);key(ImGuiMod_Ctrl,false);
+    check(clipboard==longText,"large draft selection and copy preserve every byte");
+    clipboard=longText+u8"پایان متن";menu(2);
+    check(g_input==clipboard,"context paste grows an already large draft without truncation");
     // A real drag through the shaped composer must produce a logical selection.
     ComposerSet(u8"سلام فارسی",false);frame();frame();
     auto layout=i18n::LayoutText(g_input,14.5f,870);

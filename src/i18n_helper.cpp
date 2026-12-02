@@ -453,7 +453,8 @@ namespace i18n
     }
 
     static bool InputWidget(const char* label, char* buffer, size_t capacity, ImVec2 box,
-                            ImGuiInputTextFlags flags, ImGuiInputTextCallback callback, void* userData, bool multiline)
+                            ImGuiInputTextFlags flags, ImGuiInputTextCallback callback, void* userData, bool multiline,
+                            std::string* dynamicBuffer = nullptr)
     {
         ImGuiIO& io = ImGui::GetIO();
         ImGuiID id = ImGui::GetID(label);
@@ -529,6 +530,8 @@ namespace i18n
         bool active = ImGui::IsItemActive();
         bool hover = ImGui::IsItemHovered();
         auto* state = ImGui::GetInputTextState(id);
+        // CallbackResize may have reallocated the caller's string during input.
+        if (dynamicBuffer) buffer = dynamicBuffer->data();
         auto layout = LayoutText(buffer, size, multiline ? width : 0);
         bool moved = false;
         if (active && state)
@@ -710,6 +713,25 @@ namespace i18n
     bool InputText(const char* label, char* buffer, size_t capacity, ImGuiInputTextFlags flags)
     {
         return InputWidget(label,buffer,capacity,ImVec2(ImGui::CalcItemWidth(),ImGui::GetFrameHeight()),flags,nullptr,nullptr,false);
+    }
+
+    bool InputTextMultiline(const char* label, std::string& buffer, ImVec2 size,
+                            ImGuiInputTextFlags flags, ImGuiInputTextCallback callback, void* userData)
+    {
+        struct Context { std::string* text; ImGuiInputTextCallback callback; void* user; } context{&buffer, callback, userData};
+        auto adapter = [](ImGuiInputTextCallbackData* data) -> int {
+            auto* c = static_cast<Context*>(data->UserData);
+            if (data->EventFlag == ImGuiInputTextFlags_CallbackResize)
+            {
+                c->text->resize(data->BufTextLen);
+                data->Buf = c->text->data();
+                return 0;
+            }
+            data->UserData = c->user;
+            return c->callback ? c->callback(data) : 0;
+        };
+        return InputWidget(label, buffer.data(), buffer.capacity() + 1, size,
+                           flags | ImGuiInputTextFlags_CallbackResize, adapter, &context, true, &buffer);
     }
 }
 

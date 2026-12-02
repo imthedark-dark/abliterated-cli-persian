@@ -3,6 +3,7 @@
 // The UI, chat engine and WARP facade are shared with the Windows build.
 //
 #include "imgui.h"
+#include "src/native_composer.h"
 #include "imgui_impl_sdl2.h"
 #include "imgui_impl_opengl3.h"
 #include "velo.h"
@@ -305,7 +306,9 @@ static void RenderFrame()
     ImGui_ImplSDL2_NewFrame();
     ImGui::NewFrame();
     velo::NewFrame();
+    native_composer::BeginFrame();
     ui::Draw();
+    native_composer::EndFrame();
     UpdateImeFocus();
     i18n::DrawImePreedit(g_imePreedit, g_imeCursor, g_imeSelection);
     ImGui::Render();
@@ -388,6 +391,7 @@ static int Run(int argc, char** argv)
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
 
     ImFont* body = AddFont("fonts/Poppins-Medium.ttf", 15.0f, "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
     ImFont* mono = AddFont("fonts/CascadiaMono.ttf", 13.0f, "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf");
@@ -412,6 +416,8 @@ static int Run(int argc, char** argv)
     host.Close = HostClose;
     host.OpenUrl = HostOpenUrl;
     host.PickFolder = HostPickFolder;
+    native_composer::Init(g_window);
+    host.Compose = native_composer::Draw;
     ui::SetHost(host);
 
     int frame = 0;
@@ -420,6 +426,7 @@ static int Run(int argc, char** argv)
         SDL_Event e;
         while (SDL_PollEvent(&e))
         {
+            native_composer::ProcessEvent(e);
             ProcessImeEvent(e);
             ImGui_ImplSDL2_ProcessEvent(&e);
             if (e.type == SDL_QUIT) g_running = false;
@@ -509,6 +516,7 @@ static int Run(int argc, char** argv)
     }
 
     SaveSettings();
+    native_composer::Shutdown();
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL2_Shutdown();
     ImGui::DestroyContext();

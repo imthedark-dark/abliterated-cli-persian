@@ -16,6 +16,11 @@ namespace ui
     enum Tool { Tool_OpenCode = 0, Tool_Claude = 1, Tool_Antigravity = 2, Tool_DeepSeek = 3 };
 
     // Platform callbacks the host fills in.
+    struct ComposerEvents
+    {
+        bool active = false, send = false, queue = false, pasteImage = false;
+        bool up = false, down = false, escape = false;
+    };
     struct Host
     {
         void (*Minimize)() = nullptr;
@@ -23,6 +28,9 @@ namespace ui
         void (*OpenUrl)(const char* url) = nullptr;
         // Folder picker; writes a UTF-8 path and returns true if one was chosen.
         bool (*PickFolder)(char* out, int outSize) = nullptr;
+        // Optional native editor embedded at client coordinates, never a separate dialog.
+        bool (*Compose)(ImVec2 pos, ImVec2 size, std::string& text, bool editable,
+                        bool focus, ComposerEvents& events) = nullptr;
     };
 
     // What persists between runs. The host loads and saves it.

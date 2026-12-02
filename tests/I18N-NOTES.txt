@@ -101,3 +101,30 @@ Package verification checks SHA256, repeats all three suites from a Persian
 folder without MSYS2 on PATH, and launches the real EXE for five frames with
 an isolated profile. It does not exercise live agent services, VPN changes,
 physical hardware, every Windows version or accessibility tools.
+
+Linux native composer follow-up:
+- src/native_composer.* embeds scripts/native_editor.py inside the SDL X11
+  window. GTK 3 + GtkSourceView 4 own shaping, caret movement, standard editing
+  menu, undo/redo, clipboard, PRIMARY selection, IBus, and AT-SPI accessibility.
+- A private nonblocking socket carries logical UTF-8 drafts in memory. Epochs
+  prevent a late editor update from restoring text after Send/session changes.
+- Native focus and child visibility follow the chat and its popups. The helper
+  is stopped before the SDL window is destroyed. Other fields keep ImGui input.
+- std::string + CallbackResize remove the old 8192-byte composer limit on both
+  platforms. The shaped ImGui renderer refreshes its pointer after reallocation.
+- SDL's non-Latin key fallback preserves physical edit shortcuts while text
+  still enters through SDL_TEXTINPUT. Latin layout mappings remain unchanged.
+
+Native editor integration test, isolated from the user's display/clipboard:
+  sudo apt install xvfb python3-pil gir1.2-atspi-2.0 x11-utils x11-xkb-utils libxtst6 ibus ibus-gtk3 dbus-x11
+  python3 tests/run_i18n_tests.py build unused native
+  /usr/bin/python3 tests/run_native_composer_tests.py /absolute/path/to/output
+Set XVFB=/path/to/Xvfb if using an extracted system package. The runner starts
+its own X server, D-Bus session and IBus daemon. It verifies the real Composer
+with XTest keys and a separate GTK clipboard owner, a large Persian draft,
+Persian-layout shortcuts, native menu actions via AT-SPI, accessibility text
+readback, Unicode composition/cancellation, Enter/Queue, slash completion,
+keyboard popup dismissal, focus, resize, popup
+visibility, read-only drafts, PRIMARY middle-click paste, and clean shutdown.
+The probe never starts an agent or sends a message. This certifies the exercised
+Ubuntu X11/GTK paths, not every desktop, Wayland, screen reader, or IME engine.

@@ -1,0 +1,35 @@
+name: Linux native composer
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install prebuilt system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake pkg-config libsdl2-dev libgl1-mesa-dev libgl1-mesa-dri libharfbuzz-dev libfribidi-dev libfreetype-dev libx11-dev python3-gi python3-pil gir1.2-gtk-3.0 gir1.2-gtksource-4 gir1.2-atspi-2.0 xvfb x11-utils x11-xkb-utils libxtst6 ibus ibus-gtk3 dbus-x11
+      - name: Build Linux application
+        run: |
+          cmake -S . -B build
+          cmake --build build --parallel 2
+      - name: Test shared shaping, dynamic drafts and UI callbacks
+        run: xvfb-run -a ctest --test-dir build --output-on-failure
+      - name: Test native Linux composer in an isolated desktop
+        run: |
+          python3 tests/run_i18n_tests.py build unused native
+          /usr/bin/python3 tests/run_native_composer_tests.py build/native-verification
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-native-composer-evidence
+          path: |
+            build/Testing/Temporary/LastTest.log
+            build/native-verification/verification.json
+            build/native-verification/*.png
+            build/native-verification/fixture.log
+            build/native-verification/events.log

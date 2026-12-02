@@ -42,6 +42,9 @@ namespace i18n
     bool InputTextMultiline(const char* label, char* buffer, size_t capacity, ImVec2 size,
                             ImGuiInputTextFlags flags, ImGuiInputTextCallback callback = nullptr,
                             void* userData = nullptr);
+    bool InputTextMultiline(const char* label, std::string& buffer, ImVec2 size,
+                            ImGuiInputTextFlags flags, ImGuiInputTextCallback callback = nullptr,
+                            void* userData = nullptr);
     bool InputText(const char* label, char* buffer, size_t capacity, ImGuiInputTextFlags flags);
 }
 #else

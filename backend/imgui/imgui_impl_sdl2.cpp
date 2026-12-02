@@ -211,6 +211,10 @@ static void ImGui_ImplSDL2_PlatformSetImeData(ImGuiContext*, ImGuiViewport*, ImG
 ImGuiKey ImGui_ImplSDL2_KeyEventToImGuiKey(SDL_Keycode keycode, SDL_Scancode scancode);
 ImGuiKey ImGui_ImplSDL2_KeyEventToImGuiKey(SDL_Keycode keycode, SDL_Scancode scancode)
 {
+    // Non-Latin layouts still use the physical A-Z positions for editing
+    // shortcuts. Committed characters continue to arrive via SDL_TEXTINPUT.
+    if (keycode >= 128 && scancode >= SDL_SCANCODE_A && scancode <= SDL_SCANCODE_Z)
+        return static_cast<ImGuiKey>(ImGuiKey_A + scancode - SDL_SCANCODE_A);
     switch (keycode)
     {
         case SDLK_TAB: return ImGuiKey_Tab;
