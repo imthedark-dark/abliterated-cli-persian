@@ -48,11 +48,7 @@ jobs:
       - name: Package executable, DLLs, fonts, licenses and original icons
         run: python scripts/package-windows.py build-windows "$(cygpath -m "$MINGW_PREFIX")"
       - name: Verify extracted package under a Persian folder name
-        run: |
-          python -c "import zipfile; zipfile.ZipFile('build-windows/abliterated-cli-persian-windows-x64.zip').extractall('build-windows/آزمایش فارسی')"
-          cp build-windows/windows_i18n_tests.exe "build-windows/آزمایش فارسی/abliterated-cli-persian/"
-          cd "build-windows/آزمایش فارسی/abliterated-cli-persian"
-          PATH="/c/Windows/System32:/c/Windows" ./windows_i18n_tests.exe packaged-persian.ppm
+        run: python tests/verify_windows_package.py build-windows
       - name: Upload Windows package
         uses: actions/upload-artifact@v4
         with:
@@ -67,7 +63,9 @@ jobs:
           path: |
             build-windows/Testing/Temporary/LastTest.log
             build-windows/*.ppm
-            build-windows/آزمایش فارسی/abliterated-cli-persian/packaged-persian.ppm
+            build-windows/آزمایش فارسی/abliterated-cli-persian/*.ppm
+            build-windows/*-packaged.log
+            build-windows/package-verification.json
 
   sanitizers:
     runs-on: windows-latest

@@ -3,7 +3,7 @@
 // AddInputCharacters/AddKeyEvent calls in these keyboard integration checks.
 template<class Frame>
 static void TestSystemInput(Frame frame, char* input, char* second, ImGuiID& id,
-                            bool& submitted, bool& multiline)
+                            bool& submitted, bool& multiline, ImVec2& inputOrigin, float& inputWidth)
 {
     const HKL previous=GetKeyboardLayout(0);
     const HWND foreground=GetForegroundWindow();
@@ -40,6 +40,15 @@ static void TestSystemInput(Frame frame, char* input, char* second, ImGuiID& id,
             key(LOBYTE(mapped),HIBYTE(mapped));}
     };
     auto clear=[&](){key('A',2);key(VK_BACK);};
+    auto mouse=[&](ImVec2 position,DWORD button) {
+        if(GetForegroundWindow()!=g_hwnd){inputOK=false;return;}
+        POINT pt{(LONG)position.x,(LONG)position.y};ClientToScreen(g_hwnd,&pt);
+        INPUT e{};e.type=INPUT_MOUSE;
+        e.mi.dx=(LONG)((pt.x-GetSystemMetrics(SM_XVIRTUALSCREEN))*65535.0/(GetSystemMetrics(SM_CXVIRTUALSCREEN)-1));
+        e.mi.dy=(LONG)((pt.y-GetSystemMetrics(SM_YVIRTUALSCREEN))*65535.0/(GetSystemMetrics(SM_CYVIRTUALSCREEN)-1));
+        e.mi.dwFlags=MOUSEEVENTF_MOVE|MOUSEEVENTF_ABSOLUTE|MOUSEEVENTF_VIRTUALDESK|button;
+        if(SendInput(1,&e,sizeof(e))!=1)inputOK=false;pump();
+    };
     if(persian && english && GetForegroundWindow()==g_hwnd)
     {
         layout(english);clear();Check(!*input,"system: Ctrl+A and Backspace clear input");
@@ -56,6 +65,15 @@ static void TestSystemInput(Frame frame, char* input, char* second, ImGuiID& id,
         key(VK_BACK);Check(std::string(input)==u8"سلام","system: Backspace removes whole Persian character");
         layout(english);key('Z',2);Check(std::string(input)==u8"سلابم","system: native undo");
         key('Z',3);Check(std::string(input)==u8"سلام","system: native redo");
+        auto shaped=i18n::LayoutText(input,ImGui::GetFontSize(),inputWidth);
+        auto at=[&](int byte){auto p=i18n::Caret(*shaped,byte,inputWidth);return ImVec2(inputOrigin.x+p.x,inputOrigin.y+p.y+8);};
+        mouse(at(2),MOUSEEVENTF_LEFTDOWN);mouse(at(2),MOUSEEVENTF_LEFTUP);
+        auto* clicked=ImGui::GetInputTextState(id);
+        Check(clicked && clicked->GetCursorPos()==2,"system: native mouse follows shaped caret");
+        mouse(at(0),MOUSEEVENTF_LEFTDOWN);mouse(at(8),0);mouse(at(8),MOUSEEVENTF_LEFTUP);
+        clicked=ImGui::GetInputTextState(id);
+        Check(clicked && abs(clicked->GetSelectionEnd()-clicked->GetSelectionStart())==8,
+              "system: native mouse drag selects logical Persian");
         key(VK_HOME);pump();auto* state=ImGui::GetInputTextState(id);
         Check(state && state->GetCursorPos()==0,"system: Home reaches logical line start");
         key(VK_LEFT,1);state=ImGui::GetInputTextState(id);

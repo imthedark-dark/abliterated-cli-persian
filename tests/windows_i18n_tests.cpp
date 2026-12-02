@@ -43,7 +43,7 @@ int main(int argc,char** argv)
     auto wrapped=i18n::LayoutText(u8"این یک متن فارسی طولانی برای بررسی شکستن خط است.",20,180);
     Check(wrapped->lines.size()>1,"Persian wraps");
     for(const auto& line:wrapped->lines)Check(line.width<=180.1f,"wrapped line fits");
-    char input[1024]=u8"سلام";char second[128]=u8"نام دوم";ImGuiID id=0;bool submitted=false;bool multiline=false;
+    char input[1024]=u8"سلام";char second[128]=u8"نام دوم";ImGuiID id=0;bool submitted=false;bool multiline=false;ImVec2 inputOrigin;float inputWidth=0;
     auto frame=[&](int focus=0) {
         MSG message;
         while(PeekMessageW(&message,nullptr,0,0,PM_REMOVE))
@@ -56,6 +56,8 @@ int main(int argc,char** argv)
         ImGui::TextUnformatted(FormatRTL(u8"پ چ ژ گ ک ی — می‌روم — سَلَام").c_str());
         if(focus==1)ImGui::SetKeyboardFocusHere();
         id=ImGui::GetID("input");ImGui::SetNextItemWidth(800);
+        inputOrigin=ImGui::GetCursorScreenPos()+ImGui::GetStyle().FramePadding;
+        inputWidth=800-ImGui::GetStyle().FramePadding.x*2;
         submitted=multiline ? i18n::InputTextMultiline("input",input,sizeof(input),ImVec2(800,80),0)
                             : i18n::InputText("input",input,sizeof(input),ImGuiInputTextFlags_EnterReturnsTrue);
         if(focus==2)ImGui::SetKeyboardFocusHere();
@@ -119,7 +121,7 @@ int main(int argc,char** argv)
     Check(submitted,"normal Enter still submits");
     SendMessageW(g_hwnd,WM_KEYUP,VK_RETURN,(MapVirtualKeyW(VK_RETURN,MAPVK_VK_TO_VSC)<<16)|0xC0000000);
     frame();
-    TestSystemInput(frame,input,second,id,submitted,multiline);
+    TestSystemInput(frame,input,second,id,submitted,multiline,inputOrigin,inputWidth);
     const auto visual=FormatRTL(u8"سلام فارسی ۱۲۳");
     for(const char* p=visual.c_str();*p;)
     { unsigned cp;int n=ImTextCharFromUtf8(&cp,p,nullptr);p+=n;
